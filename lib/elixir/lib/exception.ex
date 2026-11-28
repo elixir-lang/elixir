@@ -2560,8 +2560,11 @@ defmodule ErlangError do
 
       _ ->
         case error_info(:badarg, stacktrace, "errors were found at the given arguments") do
-          {:ok, reason, details} -> %ArgumentError{message: reason <> details}
-          :error -> %ArgumentError{}
+          {:ok, reason, details} ->
+            %ArgumentError{message: IO.chardata_to_string(reason) <> details}
+
+          :error ->
+            %ArgumentError{}
         end
     end
   end
@@ -2574,8 +2577,11 @@ defmodule ErlangError do
     default_reason = "a system limit has been reached due to errors at the given arguments"
 
     case error_info(:system_limit, stacktrace, default_reason) do
-      {:ok, reason, details} -> %SystemLimitError{message: reason <> details}
-      :error -> %SystemLimitError{}
+      {:ok, reason, details} ->
+        %SystemLimitError{message: IO.chardata_to_string(reason) <> details}
+
+      :error ->
+        %SystemLimitError{}
     end
   end
 
