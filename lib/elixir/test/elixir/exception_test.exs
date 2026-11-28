@@ -1060,6 +1060,16 @@ defmodule ExceptionTest do
   end
 
   describe "error_info" do
+    test "formats general details after argument errors" do
+      error_info = %{module: __MODULE__, function: :format_argument_and_general_errors}
+      raise_error = fn reason -> :erlang.error(reason, [:value], error_info: error_info) end
+
+      assert message(:badarg, raise_error) ==
+               "errors were found at the given arguments:\n\n" <>
+                 "  * 1st argument: invalid value\n\n" <>
+                 "expected a λ value"
+    end
+
     test "badarg on erlang" do
       assert message(:erlang, & &1.element("foo", "bar")) == """
              errors were found at the given arguments:
@@ -1108,6 +1118,10 @@ defmodule ExceptionTest do
     rescue
       e -> Exception.message(e)
     end
+  end
+
+  def format_argument_and_general_errors(_reason, _stacktrace) do
+    %{1 => "invalid value", general: ~c"expected a λ value"}
   end
 
   def dummy_error_extras(_exception, _stacktrace), do: %{general: "foo"}
