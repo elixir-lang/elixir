@@ -1060,6 +1060,51 @@ defmodule ExceptionTest do
   end
 
   describe "error_info" do
+    test "custom Erlang error in rescue" do
+      detail = "the input is missing a header"
+      error_info = %{module: __MODULE__, cause: detail}
+
+      exception =
+        try do
+          :erlang.error(:custom_error, [], error_info: error_info)
+        rescue
+          e -> e
+        end
+
+      assert %ErlangError{original: :custom_error} = exception
+      assert Exception.message(exception) == "Erlang error: :custom_error: #{detail}"
+    end
+
+    test "custom Erlang error in ErlangError rescue" do
+      detail = "the input has an invalid checksum"
+      error_info = %{module: __MODULE__, cause: detail}
+
+      exception =
+        try do
+          :erlang.error(:custom_error, [], error_info: error_info)
+        rescue
+          e in ErlangError -> e
+        end
+
+      assert %ErlangError{original: :custom_error} = exception
+      assert Exception.message(exception) == "Erlang error: :custom_error: #{detail}"
+    end
+
+    test "custom Erlang error in a mixed rescue list" do
+      detail = "the input uses an unsupported version"
+      error_info = %{module: __MODULE__, cause: detail}
+
+      exception =
+        try do
+          :erlang.error(:custom_error, [], error_info: error_info)
+        rescue
+          e in [ArithmeticError, ErlangError] -> e
+        end
+
+      assert %ErlangError{original: :custom_error} = exception
+      assert Exception.message(exception) == "Erlang error: :custom_error: #{detail}"
+    end
+
     test "badarg on erlang" do
       assert message(:erlang, & &1.element("foo", "bar")) == """
              errors were found at the given arguments:
@@ -1111,6 +1156,10 @@ defmodule ExceptionTest do
   end
 
   def dummy_error_extras(_exception, _stacktrace), do: %{general: "foo"}
+
+  def format_error(:custom_error, [{_, _, _, location} | _]) do
+    %{general: location[:error_info].cause}
+  end
 
   def dummy_error_chardata(_exception, _stacktrace) do
     %{general: ~c"this is " ++ [~c"chardata"], reason: ~c"this " ++ [~c"too"]}

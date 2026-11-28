@@ -59,7 +59,8 @@ normalize_rescue(Meta, Var, Pattern, Expr, ErlangAliases) ->
   Stacktrace =
     case lists:member('Elixir.ErlangError', ErlangAliases) of
       true ->
-        dynamic_normalize(Meta, Var, ?REQUIRES_STACKTRACE);
+        %% Any Erlang error can carry error_info in its stacktrace.
+        {'__STACKTRACE__', Meta, nil};
 
       false ->
         case lists:partition(fun is_normalized_with_stacktrace/1, ErlangAliases) of
