@@ -121,7 +121,14 @@ defmodule Module.Types.Descr do
 
   ## Nodes
 
+  # A node is built either from generators, as {id, state, generator}, or
+  # from syntactic equations, as {key, name, env}. In the latter, env holds
+  # the hoisted equations of the group and key is :erlang.phash2(env), shared
+  # by all of them. Such nodes are plain data, so they can be escaped.
   defp make_node(id, state, generator), do: {id, state, generator}
+
+  defp expand_node({key, name, env}) when is_integer(key) and is_map(env),
+    do: rec_eval(Map.fetch!(env, name), fn name -> {key, name, env} end, env)
 
   defp expand_node({_id, state, generator}) do
     recur = fn name ->
@@ -131,6 +138,11 @@ defmodule Module.Types.Descr do
 
     generator.(recur)
   end
+
+  # Identifies a node in seen and printing maps. The key of a syntactic node
+  # is shared by its group, so syntactic nodes are identified by content.
+  defp node_id({key, _name, env} = node) when is_integer(key) and is_map(env), do: node
+  defp node_id({id, _state, _generator}), do: id
 
   defp empty_bdd_seen_key(kind_or_arity, bdd), do: [kind_or_arity | bdd]
 
@@ -236,14 +248,8 @@ defmodule Module.Types.Descr do
         Map.put(acc, name, term)
       end)
 
-    generators =
-      Map.new(hoisted, fn {name, _term} ->
-        {name, fn recur -> rec_eval(Map.fetch!(hoisted, name), recur, hoisted) end}
-      end)
-
-    generators
-    |> recursive_generators()
-    |> Map.take(Map.keys(equations))
+    key = :erlang.phash2(hoisted)
+    Map.new(equations, fn {name, _term} -> {name, {key, name, hoisted}} end)
   end
 
   # Types (descrs, :term, and nodes) are terms without variables.
@@ -817,7 +823,9 @@ defmodule Module.Types.Descr do
 
   defp empty_seen?(:term, _seen), do: false
 
-  defp empty_seen?({id, _state, _generator} = node, seen) do
+  defp empty_seen?({_, _, _} = node, seen) do
+    id = node_id(node)
+
     if :erlang.is_map_key(id, seen) do
       true
     else
@@ -1007,7 +1015,9 @@ defmodule Module.Types.Descr do
   # Print one unfolding under a binder; references to an enclosing node use its name.
   defp recursive_to_quoted(bound) do
     fn
-      {id, _state, _generator} = node, opts ->
+      {_, _, _} = node, opts ->
+        id = node_id(node)
+
         case bound do
           %{^id => name} ->
             {name, [], nil}
@@ -1026,9 +1036,14 @@ defmodule Module.Types.Descr do
     end
   end
 
-  # Find recursive nodes without running their generators.
+  # Find recursive nodes without unfolding them. This walks every subterm,
+  # including BDD leaves, which are 3-tuples too, so the checks are strict.
   defp contains_recur?({id, state, generator})
        when is_reference(id) and is_map(state) and is_function(generator, 1),
+       do: true
+
+  defp contains_recur?({key, name, env})
+       when is_integer(key) and is_map(env) and is_map_key(env, name),
        do: true
 
   defp contains_recur?(term) when is_map(term),

@@ -260,6 +260,28 @@ defmodule Module.Types.RecursiveTest do
       assert unfold(nodes.x) == unfold(nodes.x)
     end
 
+    test "tells apart equations of the same group" do
+      # x and y share their group key, so emptiness and printing must not
+      # mistake one for the other: y = {x} is not empty because x is not.
+      %{x: x, y: y} =
+        recursive(%{
+          x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]},
+          y: {:tuple, [{:var, :x}]}
+        })
+
+      refute empty?(x)
+      refute empty?(y)
+      assert to_quoted_string(y) == "recur(t1, {recur(t2, nil or {t2})})"
+    end
+
+    test "builds nodes that can be escaped" do
+      %{x: x} = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}})
+      {escaped, []} = x |> Macro.escape() |> Code.eval_quoted()
+
+      assert escaped == x
+      assert subtype?(tuple([atom([nil])]), escaped)
+    end
+
     test "rejects invalid equations" do
       assert_raise ArgumentError, ~r"recursive equation :x is not contractive", fn ->
         recursive(%{x: {:or, [{:var, :x}, integer()]}})
