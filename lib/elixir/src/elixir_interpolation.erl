@@ -114,7 +114,7 @@ extract_char(Rest, Buffer, Output, Line, Column, Scope, Interpol, Last) ->
 %% Handle newlines. Heredocs require special attention
 
 extract_nl(Rest, Buffer, Output, Line, Scope, Interpol, [H,H,H] = Last) ->
-  case strip_horizontal_space(Rest, Buffer, 1) of
+  case strip_horizontal_space(Rest, Buffer, Scope#elixir_tokenizer.column) of
     {[H,H,H|NewRest], _NewBuffer, Column} ->
       finish_extraction(NewRest, true, Buffer, Output, Line + 1, Column + 3, Scope);
     {NewRest, NewBuffer, Column} ->
