@@ -1133,6 +1133,20 @@ defmodule ExceptionTest do
                * 1st argument: counters array size reached a system limit
              """
     end
+
+    test "formats charlist reasons" do
+      error_info = %{module: __MODULE__, function: :format_charlist_reason}
+      raise_error = fn reason -> :erlang.error(reason, [:value], error_info: error_info) end
+
+      expected = """
+      invalid λ:
+
+        * 1st argument: invalid value
+      """
+
+      assert message(:badarg, raise_error) == expected
+      assert message(:system_limit, raise_error) == expected
+    end
   end
 
   describe "binary constructor error info" do
@@ -1153,6 +1167,10 @@ defmodule ExceptionTest do
     rescue
       e -> Exception.message(e)
     end
+  end
+
+  def format_charlist_reason(_reason, _stacktrace) do
+    %{1 => "invalid value", reason: ~c"invalid λ"}
   end
 
   def dummy_error_extras(_exception, _stacktrace), do: %{general: "foo"}
