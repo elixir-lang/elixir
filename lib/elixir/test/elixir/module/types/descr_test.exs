@@ -3373,7 +3373,7 @@ defmodule Module.Types.DescrTest do
 
     test "with recursive types" do
       node =
-        recursive(%{x: fn recur -> opt_union(atom([nil]), tuple([integer(), recur.(:x)])) end}).x
+        recursive(:x, %{x: {:or, atom([nil]), {:tuple, [integer(), {:var, :x}]}}})
 
       assert numberize_unions_or_term(node) == term()
       assert numberize_unions_or_term(tuple([node])) == term()

@@ -5,7 +5,7 @@
 defmodule Mix.Compilers.Elixir do
   @moduledoc false
 
-  @manifest_vsn 42
+  @manifest_vsn 43
   @checkpoint_vsn 5
 
   import Record

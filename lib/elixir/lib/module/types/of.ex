@@ -17,6 +17,29 @@ defmodule Module.Types.Of do
   @binary binary()
   @bitstring bitstring()
 
+  @doc """
+  The recursive `unicode:chardata()` type, as declared by Erlang/OTP:
+
+      chardata() = charlist() | unicode_binary()
+      charlist() = maybe_improper_list(char() | unicode_binary() | charlist(),
+                                       unicode_binary() | [])
+
+  As a single equation, `char()` being `integer()`:
+
+      chardata = binary() or empty_list() or
+                   non_empty_list(integer() or chardata, binary() or empty_list())
+
+  """
+  def chardata() do
+    binary_or_empty = opt_union(binary(), empty_list())
+
+    recursive(:chardata, %{
+      chardata:
+        {:or, binary_or_empty,
+         {:non_empty_list, {:or, integer(), {:var, :chardata}}, binary_or_empty}}
+    })
+  end
+
   ## Variables
 
   @doc """

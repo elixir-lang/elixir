@@ -121,34 +121,102 @@ defmodule Module.Types.Descr do
 
   ## Nodes
 
-  defp make_node(id, state, generator), do: {id, state, generator}
+  # A node is {key, term, env}, where env maps names to equations and key is
+  # :erlang.phash2(env), shared by the whole group. term is either {:var, name}
+  # or a constructor argument that is evaluated lazily, when the node unfolds.
+  # Nodes are plain data, so they can be escaped, and they are identified by
+  # their content, so seen and printing maps are keyed by the whole node.
 
-  defp expand_node({_id, state, generator}) do
-    recur = fn name ->
-      {id, generator} = Map.fetch!(state, name)
-      make_node(id, state, generator)
-    end
-
-    generator.(recur)
-  end
+  defp expand_node({key, term, env}) when is_integer(key) and is_map(env),
+    do: rec_eval(term, key, env)
 
   defp empty_bdd_seen_key(kind_or_arity, bdd), do: [kind_or_arity | bdd]
 
   @doc """
-  Builds recursive type nodes from mutually recursive equations.
+  Builds the recursive type node for `name` from mutually recursive equations.
 
-  Generators receive `recur`, which returns the node for a named equation.
+  `equations` is a map from names to terms, each one of:
+
+    * a type, such as `integer()` or a node from another recursive group
+    * `{:var, name}` - a reference to an equation
+    * `{:or, term, term}`, `{:and, term, term}`, `{:diff, term, term}`, `{:not, term}`
+    * `{:list, term}`, `{:non_empty_list, term}`, `{:non_empty_list, term, tail}`
+    * `{:tuple, [term]}`, `{:open_tuple, [term]}`
+    * `{:fun, [term], term}` - a function from the given arguments to a return
+    * `{:closed_map, pairs}`, `{:open_map, pairs}`, where pairs are given as
+      in `closed_map/1`, with terms in place of types
+
+  Constructor arguments that are not types become nodes, which are only
+  evaluated when unfolded. Variables outside of any constructor are replaced
+  by their definition, so they must not reach themselves without going
+  through a constructor, as in `x = x or integer()`. Equations are not
+  validated.
+
+      recursive(:x, %{x: {:or, {:list, {:or, {:var, :x}, integer()}}, atom([nil])}})
+
   """
-  def recursive(equations) when is_map(equations) do
-    state =
-      Map.new(equations, fn {name, generator} ->
-        {name, {make_ref(), generator}}
-      end)
+  def recursive(name, equations) when is_map_key(equations, name),
+    do: {:erlang.phash2(equations), {:var, name}, equations}
 
-    Map.new(state, fn {name, {id, generator}} ->
-      {name, make_node(id, state, generator)}
-    end)
+  # Nodes start with their integer key, while syntax starts with an atom tag.
+  defguardp is_rec_node(term)
+            when is_tuple(term) and tuple_size(term) == 3 and is_integer(elem(term, 0))
+
+  defp rec_eval(term, _key, _env) when is_descr(term) or is_rec_node(term), do: term
+
+  defp rec_eval({:var, name}, key, env),
+    do: rec_eval(Map.fetch!(env, name), key, env)
+
+  defp rec_eval({:or, left, right}, key, env),
+    do: bare_union(rec_eval(left, key, env), rec_eval(right, key, env))
+
+  defp rec_eval({:and, left, right}, key, env),
+    do: bare_intersection(rec_eval(left, key, env), rec_eval(right, key, env))
+
+  defp rec_eval({:diff, left, right}, key, env),
+    do: bare_difference(rec_eval(left, key, env), rec_eval(right, key, env))
+
+  defp rec_eval({:not, term}, key, env),
+    do: bare_difference(:term, rec_eval(term, key, env))
+
+  defp rec_eval({:list, type}, key, env), do: list(rec_node(type, key, env))
+
+  defp rec_eval({:non_empty_list, type}, key, env),
+    do: non_empty_list(rec_node(type, key, env))
+
+  defp rec_eval({:non_empty_list, type, tail}, key, env),
+    do: non_empty_list(rec_node(type, key, env), rec_node(tail, key, env))
+
+  defp rec_eval({:tuple, types}, key, env),
+    do: tuple(:lists.map(&rec_node(&1, key, env), types))
+
+  defp rec_eval({:open_tuple, types}, key, env),
+    do: open_tuple(:lists.map(&rec_node(&1, key, env), types))
+
+  defp rec_eval({:fun, args, return}, key, env),
+    do: fun(:lists.map(&rec_node(&1, key, env), args), rec_node(return, key, env))
+
+  defp rec_eval({:closed_map, pairs}, key, env),
+    do: closed_map(rec_pairs(pairs, key, env))
+
+  defp rec_eval({:open_map, pairs}, key, env),
+    do: open_map(rec_pairs(pairs, key, env))
+
+  defp rec_pairs(pairs, key, env) do
+    :lists.map(
+      fn
+        {name, {value, optional?}} when is_atom(name) and is_boolean(optional?) ->
+          {name, {rec_node(value, key, env), optional?}}
+
+        {domain, value} when is_list(domain) ->
+          {domain, rec_node(value, key, env)}
+      end,
+      pairs
+    )
   end
+
+  defp rec_node(term, _key, _env) when is_descr(term) or is_rec_node(term), do: term
+  defp rec_node(term, key, env), do: {key, term, env}
 
   @doc """
   Gets the upper bound of a gradual type.
@@ -522,11 +590,11 @@ defmodule Module.Types.Descr do
 
   defp empty_seen?(:term, _seen), do: false
 
-  defp empty_seen?({id, _state, _generator} = node, seen) do
-    if :erlang.is_map_key(id, seen) do
+  defp empty_seen?({_, _, _} = node, seen) do
+    if :erlang.is_map_key(node, seen) do
       true
     else
-      seen = Map.put(seen, id, true)
+      seen = Map.put(seen, node, true)
       empty_seen?(expand_node(node), seen)
     end
   end
@@ -712,14 +780,14 @@ defmodule Module.Types.Descr do
   # Print one unfolding under a binder; references to an enclosing node use its name.
   defp recursive_to_quoted(bound) do
     fn
-      {id, _state, _generator} = node, opts ->
+      {_, _, _} = node, opts ->
         case bound do
-          %{^id => name} ->
+          %{^node => name} ->
             {name, [], nil}
 
           %{} ->
             name = :"t#{map_size(bound) + 1}"
-            recur = recursive_to_quoted(Map.put(bound, id, name))
+            recur = recursive_to_quoted(Map.put(bound, node, name))
             {:recur, [], [{name, [], nil}, recur.(expand_node(node), opts)]}
         end
 
@@ -731,9 +799,13 @@ defmodule Module.Types.Descr do
     end
   end
 
-  # Find recursive nodes without running their generators.
-  defp contains_recur?({id, state, generator})
-       when is_reference(id) and is_map(state) and is_function(generator, 1),
+  # Find recursive nodes without unfolding them. This walks every subterm,
+  # including BDD leaves, which are 3-tuples too, so the checks are strict.
+  # Leaves are also tagged by an integer hash, such as {hash, args, return}
+  # for functions and {hash, head, tail} for lists, but the term of a node is
+  # always syntax, a tuple tagged by an atom, such as {:var, name}.
+  defp contains_recur?({key, term, env})
+       when is_integer(key) and is_tuple(term) and is_atom(elem(term, 0)) and is_map(env),
        do: true
 
   defp contains_recur?(term) when is_map(term),
