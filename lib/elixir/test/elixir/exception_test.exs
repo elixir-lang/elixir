@@ -1126,6 +1126,16 @@ defmodule ExceptionTest do
              """
     end
 
+    test "formats general details after argument errors" do
+      error_info = %{module: __MODULE__, function: :format_argument_and_general_errors}
+      raise_error = fn reason -> :erlang.error(reason, [:value], error_info: error_info) end
+
+      assert message(:badarg, raise_error) ==
+               "errors were found at the given arguments:\n\n" <>
+                 "  * 1st argument: invalid value\n\n" <>
+                 "expected a λ value"
+    end
+
     test "system_limit on counters" do
       assert message(:counters, & &1.new(123_456_789_123_456_789_123_456_789, [])) == """
              a system limit has been reached due to errors at the given arguments:
@@ -1181,5 +1191,9 @@ defmodule ExceptionTest do
 
   def dummy_error_chardata(_exception, _stacktrace) do
     %{general: ~c"this is " ++ [~c"chardata"], reason: ~c"this " ++ [~c"too"]}
+  end
+
+  def format_argument_and_general_errors(_reason, _stacktrace) do
+    %{1 => "invalid value", general: ~c"expected a λ value"}
   end
 end

@@ -2704,7 +2704,12 @@ defmodule ErlangError do
 
       cond do
         map_size(args_errors) > 0 ->
-          {:ok, reason, IO.iodata_to_binary([":\n\n" | Enum.map(args_errors, &arg_error/1)])}
+          args_details = Enum.map(args_errors, &arg_error/1)
+
+          general_details =
+            if general = extra[:general], do: ["\n", IO.chardata_to_string(general)], else: []
+
+          {:ok, reason, IO.iodata_to_binary([":\n\n", args_details, general_details])}
 
         general = extra[:general] ->
           {:ok, reason, ": " <> IO.chardata_to_string(general)}
