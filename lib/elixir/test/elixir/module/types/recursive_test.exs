@@ -336,6 +336,14 @@ defmodule Module.Types.RecursiveTest do
       assert subtype?(tx, ty)
     end
 
+    test "subtyping through function codomains" do
+      # W = (-> W), built twice so that the two copies are distinct nodes
+      w = fn -> recursive(%{W: fn recur -> fun([], recur.(:W)) end}) |> Map.fetch!(:W) end
+
+      assert equal?(w.(), w.())
+      refute subtype?(w.(), fun([], atom([:ok])))
+    end
+
     test "recursive map domains" do
       # X = %{atom() => X}
       %{X: node} =
