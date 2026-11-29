@@ -137,9 +137,46 @@ defmodule Module.Types.Descr do
   @doc """
   Builds recursive type nodes from mutually recursive equations.
 
+  Each equation is either a generator or a syntactic term.
+
   Generators receive `recur`, which returns the node for a named equation.
+  A node must only be given directly as a constructor argument: set
+  operations unfold their operands, so applying one to a node from within
+  its own generator does not terminate.
+
+  Syntactic terms lift this restriction. A term is one of:
+
+    * a type, such as `integer()` or a node from another recursive group
+    * `{:var, name}` - a reference to an equation
+    * `{:or, [term]}`, `{:and, [term]}`, `{:diff, term, term}`, `{:not, term}`
+    * `{:list, term}`, `{:non_empty_list, term}`, `{:non_empty_list, term, tail}`
+    * `{:tuple, [term]}`, `{:open_tuple, [term]}`
+    * `{:closed_map, pairs}`, `{:open_map, pairs}`, where pairs are given as
+      in `closed_map/1`, with terms in place of types
+
+  Every constructor argument that mentions a variable becomes an auxiliary
+  equation, so variables are only ever given to constructors directly.
+  Variables outside of any constructor are replaced by their definition,
+  and equations where a variable reaches itself without going through a
+  constructor, such as `x = x or integer()`, are not contractive.
+
+  Invalid equations raise an `ArgumentError`. Equations that come from
+  user code should be validated with `recursive_check/1` first, so the
+  error can be reported as a diagnostic.
+
+      recursive(%{x: {:or, [{:list, {:or, [{:var, :x}, integer()]}}, atom([nil])]}})
+
+  Only the given equations are returned, not the auxiliary ones.
   """
   def recursive(equations) when is_map(equations) do
+    if Enum.all?(equations, fn {_name, equation} -> is_function(equation, 1) end) do
+      recursive_generators(equations)
+    else
+      recursive_terms(equations)
+    end
+  end
+
+  defp recursive_generators(equations) do
     state =
       Map.new(equations, fn {name, generator} ->
         {name, {make_ref(), generator}}
@@ -149,6 +186,264 @@ defmodule Module.Types.Descr do
       {name, make_node(id, state, generator)}
     end)
   end
+
+  @doc """
+  Checks syntactic recursive equations, as accepted by `recursive/1`.
+
+  Returns `:ok` or one of:
+
+    * `{:error, {:unknown_variable, name}}` - an equation refers to `name`,
+      which is not one of the equations
+    * `{:error, {:not_contractive, name}}` - `name` reaches itself without
+      going through a constructor, such as `x = x or integer()`
+
+  It raises if a term is not valid syntax, as only the compiler builds terms.
+  """
+  def recursive_check(equations) when is_map(equations) do
+    for {_name, term} <- equations,
+        var <- rec_all_vars(term, []),
+        not is_map_key(equations, var) do
+      throw({:unknown_variable, var})
+    end
+
+    Enum.reduce(equations, %{}, fn {name, _term}, marks ->
+      rec_check_contractive(name, marks, equations)
+    end)
+
+    :ok
+  catch
+    {:unknown_variable, _} = error -> {:error, error}
+    {:not_contractive, _} = error -> {:error, error}
+  end
+
+  defp recursive_terms(equations) do
+    case recursive_check(equations) do
+      :ok ->
+        :ok
+
+      {:error, {:unknown_variable, name}} ->
+        raise ArgumentError, "unknown recursive variable #{inspect(name)}"
+
+      {:error, {:not_contractive, name}} ->
+        raise ArgumentError,
+              "recursive equation #{inspect(name)} is not contractive: it refers to itself " <>
+                "without going through a constructor"
+    end
+
+    hoisted =
+      Enum.reduce(equations, %{}, fn {name, term}, acc ->
+        {term, _vars?, acc} = rec_hoist(term, name, [], acc)
+        Map.put(acc, name, term)
+      end)
+
+    generators =
+      Map.new(hoisted, fn {name, _term} ->
+        {name, fn recur -> rec_eval(Map.fetch!(hoisted, name), recur, hoisted) end}
+      end)
+
+    generators
+    |> recursive_generators()
+    |> Map.take(Map.keys(equations))
+  end
+
+  # Types (descrs, :term, and nodes) are terms without variables.
+  defguardp rec_type?(term)
+            when is_map(term) or term == :term or
+                   (is_tuple(term) and tuple_size(term) == 3 and not is_atom(elem(term, 0)))
+
+  # Hoisting rewrites every constructor argument that mentions a variable
+  # into a variable for a new equation. Auxiliary names are derived from the
+  # owner equation and the path to the argument, so they are deterministic.
+  # It returns the new term, whether it mentions a variable, and the equations.
+  defp rec_hoist(term, _owner, _path, acc) when rec_type?(term),
+    do: {term, false, acc}
+
+  defp rec_hoist({:var, _} = term, _owner, _path, acc), do: {term, true, acc}
+
+  defp rec_hoist({op, terms}, owner, path, acc)
+       when op in [:or, :and] and is_list(terms) do
+    {terms, {acc, _, vars?}} =
+      Enum.map_reduce(terms, {acc, 0, false}, fn term, {acc, index, vars?} ->
+        {term, term_vars?, acc} = rec_hoist(term, owner, [index | path], acc)
+        {term, {acc, index + 1, vars? or term_vars?}}
+      end)
+
+    {{op, terms}, vars?, acc}
+  end
+
+  defp rec_hoist({:diff, left, right}, owner, path, acc) do
+    {left, left_vars?, acc} = rec_hoist(left, owner, [0 | path], acc)
+    {right, right_vars?, acc} = rec_hoist(right, owner, [1 | path], acc)
+    {{:diff, left, right}, left_vars? or right_vars?, acc}
+  end
+
+  defp rec_hoist({:not, term}, owner, path, acc) do
+    {term, vars?, acc} = rec_hoist(term, owner, [0 | path], acc)
+    {{:not, term}, vars?, acc}
+  end
+
+  defp rec_hoist(term, owner, path, acc) do
+    {args, constructor} = rec_constructor(term)
+
+    {args, {acc, _, vars?}} =
+      Enum.map_reduce(args, {acc, 0, false}, fn arg, {acc, index, vars?} ->
+        {arg, arg_vars?, acc} = rec_hoist_arg(arg, owner, [index | path], acc)
+        {arg, {acc, index + 1, vars? or arg_vars?}}
+      end)
+
+    {constructor.(args), vars?, acc}
+  end
+
+  defp rec_hoist_arg(term, _owner, _path, acc) when rec_type?(term),
+    do: {term, false, acc}
+
+  defp rec_hoist_arg({:var, _} = term, _owner, _path, acc), do: {term, true, acc}
+
+  defp rec_hoist_arg(term, owner, path, acc) do
+    case rec_hoist(term, owner, path, acc) do
+      {term, true, acc} ->
+        name = {:aux, owner, Enum.reverse(path)}
+        {{:var, name}, true, Map.put(acc, name, term)}
+
+      {term, false, acc} ->
+        {term, false, acc}
+    end
+  end
+
+  # Returns the constructor arguments as a flat list, together with a
+  # function that rebuilds the constructor term from a new list of arguments.
+  defp rec_constructor({:list, type}), do: {[type], fn [type] -> {:list, type} end}
+
+  defp rec_constructor({:non_empty_list, type}),
+    do: {[type], fn [type] -> {:non_empty_list, type} end}
+
+  defp rec_constructor({:non_empty_list, type, tail}),
+    do: {[type, tail], fn [type, tail] -> {:non_empty_list, type, tail} end}
+
+  defp rec_constructor({tag, types}) when tag in [:tuple, :open_tuple] and is_list(types),
+    do: {types, fn types -> {tag, types} end}
+
+  defp rec_constructor({tag, pairs}) when tag in [:closed_map, :open_map] and is_list(pairs) do
+    values =
+      Enum.map(pairs, fn
+        {key, {value, optional?}} when is_atom(key) and is_boolean(optional?) -> value
+        {key, value} when is_list(key) -> value
+      end)
+
+    rebuild = fn values ->
+      pairs =
+        Enum.zip_with(pairs, values, fn
+          {key, {_, optional?}}, value when is_atom(key) -> {key, {value, optional?}}
+          {key, _}, value when is_list(key) -> {key, value}
+        end)
+
+      {tag, pairs}
+    end
+
+    {values, rebuild}
+  end
+
+  defp rec_constructor(term) do
+    raise ArgumentError, "invalid recursive equation term: #{inspect(term)}"
+  end
+
+  defp rec_all_vars(term, acc) when rec_type?(term), do: acc
+  defp rec_all_vars({:var, name}, acc), do: [name | acc]
+
+  defp rec_all_vars({op, terms}, acc) when op in [:or, :and] and is_list(terms),
+    do: Enum.reduce(terms, acc, &rec_all_vars/2)
+
+  defp rec_all_vars({:diff, left, right}, acc),
+    do: rec_all_vars(right, rec_all_vars(left, acc))
+
+  defp rec_all_vars({:not, term}, acc), do: rec_all_vars(term, acc)
+
+  defp rec_all_vars(term, acc) do
+    {args, _constructor} = rec_constructor(term)
+    Enum.reduce(args, acc, &rec_all_vars/2)
+  end
+
+  # Variables outside of constructors are inlined during evaluation, which
+  # only terminates if they never reach themselves. Hoisting only rewrites
+  # constructor arguments, so this can be checked on the original equations.
+  #
+  # This is a depth-first search for a cycle over unguarded variables. Each
+  # name is :visiting while on the current path and :done once all names it
+  # reaches are known to be fine, so every equation is explored only once.
+  defp rec_check_contractive(name, marks, equations) do
+    case marks do
+      %{^name => :done} ->
+        marks
+
+      %{^name => :visiting} ->
+        throw({:not_contractive, name})
+
+      %{} ->
+        marks =
+          equations
+          |> Map.fetch!(name)
+          |> rec_unguarded_vars([])
+          |> Enum.reduce(
+            Map.put(marks, name, :visiting),
+            &rec_check_contractive(&1, &2, equations)
+          )
+
+        Map.put(marks, name, :done)
+    end
+  end
+
+  defp rec_unguarded_vars({:var, name}, acc), do: [name | acc]
+
+  defp rec_unguarded_vars({op, terms}, acc) when op in [:or, :and] and is_list(terms),
+    do: Enum.reduce(terms, acc, &rec_unguarded_vars/2)
+
+  defp rec_unguarded_vars({:diff, left, right}, acc),
+    do: rec_unguarded_vars(right, rec_unguarded_vars(left, acc))
+
+  defp rec_unguarded_vars({:not, term}, acc), do: rec_unguarded_vars(term, acc)
+  defp rec_unguarded_vars(_term, acc), do: acc
+
+  # After hoisting, every constructor argument is either a variable,
+  # which becomes a node, or a term without variables.
+  defp rec_eval(term, _recur, _hoisted) when rec_type?(term), do: term
+
+  defp rec_eval({:var, name}, recur, hoisted),
+    do: rec_eval(Map.fetch!(hoisted, name), recur, hoisted)
+
+  defp rec_eval({:or, terms}, recur, hoisted),
+    do: Enum.reduce(terms, @none, &bare_union(&2, rec_eval(&1, recur, hoisted)))
+
+  defp rec_eval({:and, terms}, recur, hoisted),
+    do: Enum.reduce(terms, :term, &bare_intersection(&2, rec_eval(&1, recur, hoisted)))
+
+  defp rec_eval({:diff, left, right}, recur, hoisted),
+    do: bare_difference(rec_eval(left, recur, hoisted), rec_eval(right, recur, hoisted))
+
+  defp rec_eval({:not, term}, recur, hoisted),
+    do: bare_difference(:term, rec_eval(term, recur, hoisted))
+
+  defp rec_eval({:list, type}, recur, hoisted), do: list(rec_eval_arg(type, recur, hoisted))
+
+  defp rec_eval({:non_empty_list, type}, recur, hoisted),
+    do: non_empty_list(rec_eval_arg(type, recur, hoisted))
+
+  defp rec_eval({:non_empty_list, type, tail}, recur, hoisted),
+    do: non_empty_list(rec_eval_arg(type, recur, hoisted), rec_eval_arg(tail, recur, hoisted))
+
+  defp rec_eval({:tuple, types}, recur, hoisted),
+    do: tuple(Enum.map(types, &rec_eval_arg(&1, recur, hoisted)))
+
+  defp rec_eval({:open_tuple, types}, recur, hoisted),
+    do: open_tuple(Enum.map(types, &rec_eval_arg(&1, recur, hoisted)))
+
+  defp rec_eval({tag, _pairs} = term, recur, hoisted) when tag in [:closed_map, :open_map] do
+    {values, rebuild} = rec_constructor(term)
+    {^tag, pairs} = rebuild.(Enum.map(values, &rec_eval_arg(&1, recur, hoisted)))
+    if tag == :closed_map, do: closed_map(pairs), else: open_map(pairs)
+  end
+
+  defp rec_eval_arg({:var, name}, recur, _hoisted), do: recur.(name)
+  defp rec_eval_arg(term, recur, hoisted), do: rec_eval(term, recur, hoisted)
 
   @doc """
   Gets the upper bound of a gradual type.

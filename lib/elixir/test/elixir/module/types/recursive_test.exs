@@ -139,6 +139,182 @@ defmodule Module.Types.RecursiveTest do
     end
   end
 
+  describe "syntactic equations" do
+    test "allows set operations on variables under constructors" do
+      # X = list(X or integer()) or nil
+      %{x: x} =
+        recursive(%{x: {:or, [{:list, {:or, [{:var, :x}, integer()]}}, atom([nil])]}})
+
+      assert subtype?(atom([nil]), x)
+      assert subtype?(list(integer()), x)
+      assert subtype?(list(list(integer())), x)
+      assert subtype?(list(atom([nil])), x)
+      refute subtype?(list(atom()), x)
+      refute subtype?(integer(), x)
+
+      assert to_quoted_string(x) ==
+               """
+               recur(
+                 t1,
+                 nil or empty_list() or
+                   non_empty_list(recur(t2, nil or empty_list() or integer() or non_empty_list(t2)))
+               )\
+               """
+    end
+
+    test "matches the hand hoisted generators" do
+      binary_or_empty = {:or, [binary(), empty_list()]}
+
+      # unicode:chardata() as a single equation
+      %{chardata: chardata} =
+        recursive(%{
+          chardata:
+            {:or,
+             [
+               binary(),
+               empty_list(),
+               {:non_empty_list, {:or, [integer(), {:var, :chardata}]}, binary_or_empty}
+             ]}
+        })
+
+      %{chardata: hoisted} =
+        recursive(%{
+          chardata: fn recur ->
+            binary()
+            |> bare_union(empty_list())
+            |> bare_union(non_empty_list(recur.(:head), bare_union(binary(), empty_list())))
+          end,
+          head: fn recur -> bare_union(integer(), recur.(:chardata)) end
+        })
+
+      assert equal?(chardata, hoisted)
+      assert subtype?(list(list(list(binary()))), chardata)
+      assert subtype?(list(non_empty_list(integer(), binary())), chardata)
+      refute subtype?(list(atom()), chardata)
+      refute subtype?(non_empty_list(integer(), atom()), chardata)
+    end
+
+    test "supports intersections, differences, and negations" do
+      # X = nil or {X and not nil} or {X}
+      %{x: x} =
+        recursive(%{
+          x:
+            {:or,
+             [
+               atom([nil]),
+               {:tuple, [{:and, [{:var, :x}, {:not, atom([nil])}]}]},
+               {:tuple, [{:var, :x}]}
+             ]}
+        })
+
+      assert subtype?(tuple([tuple([atom([nil])])]), x)
+      refute subtype?(tuple([integer()]), x)
+
+      # X = (nil or {X, X}) and not {nil, nil}
+      %{x: x} =
+        recursive(%{
+          x:
+            {:diff, {:or, [atom([nil]), {:tuple, [{:var, :x}, {:var, :x}]}]},
+             tuple([atom([nil]), atom([nil])])}
+        })
+
+      assert subtype?(atom([nil]), x)
+      refute subtype?(tuple([atom([nil]), atom([nil])]), x)
+      refute subtype?(tuple([atom([nil]), tuple([atom([nil]), atom([nil])])]), x)
+    end
+
+    test "supports maps, open tuples, and mutual recursion" do
+      %{m: m} =
+        recursive(%{
+          m: {:or, [atom([nil]), {:closed_map, [next: {{:or, [{:var, :m}, integer()]}, false}]}]}
+        })
+
+      assert subtype?(closed_map(next: {closed_map(next: {integer(), false}), false}), m)
+      refute subtype?(closed_map(next: {atom(), false}), m)
+
+      %{x: x, y: y} =
+        recursive(%{
+          x: {:or, [atom([nil]), {:open_tuple, [integer(), {:var, :y}]}]},
+          y: {:or, [atom([nil]), {:tuple, [boolean(), {:var, :x}]}]}
+        })
+
+      assert subtype?(tuple([integer(), tuple([boolean(), atom([nil])]), float()]), x)
+      assert subtype?(tuple([boolean(), atom([nil])]), y)
+    end
+
+    test "inlines variables outside of constructors" do
+      %{a: a} =
+        recursive(%{
+          a: {:var, :b},
+          b: {:or, [atom([nil]), {:tuple, [integer(), {:var, :a}]}]}
+        })
+
+      assert to_quoted_string(a) == "recur(t1, nil or {integer(), t1})"
+    end
+
+    test "returns only the given equations and builds stable auxiliary nodes" do
+      equations = %{x: {:or, [atom([nil]), {:tuple, [{:or, [{:var, :x}, integer()]}]}]}}
+      nodes = recursive(equations)
+
+      assert Map.keys(nodes) == [:x]
+      assert unfold(nodes.x) == unfold(nodes.x)
+    end
+
+    test "rejects invalid equations" do
+      assert_raise ArgumentError, ~r"recursive equation :x is not contractive", fn ->
+        recursive(%{x: {:or, [{:var, :x}, integer()]}})
+      end
+
+      assert_raise ArgumentError, ~r"is not contractive", fn ->
+        recursive(%{x: {:var, :y}, y: {:and, [{:var, :x}, atom()]}})
+      end
+
+      assert_raise ArgumentError, "unknown recursive variable :unknown", fn ->
+        recursive(%{x: {:tuple, [{:var, :unknown}]}})
+      end
+
+      assert_raise ArgumentError, ~r"invalid recursive equation term", fn ->
+        recursive(%{x: {:unknown, integer()}})
+      end
+    end
+
+    test "checks equations without raising" do
+      assert recursive_check(%{x: {:or, [{:list, {:or, [{:var, :x}, integer()]}}, atom([nil])]}}) ==
+               :ok
+
+      assert recursive_check(%{x: {:or, [{:var, :x}, integer()]}}) ==
+               {:error, {:not_contractive, :x}}
+
+      assert {:error, {:not_contractive, _}} =
+               recursive_check(%{x: {:var, :y}, y: {:and, [{:var, :x}, atom()]}})
+
+      assert recursive_check(%{x: {:tuple, [{:var, :unknown}]}}) ==
+               {:error, {:unknown_variable, :unknown}}
+
+      # a cycle that does not go through the starting equation
+      assert recursive_check(%{p: {:var, :q}, q: {:or, [{:var, :q}, integer()]}}) ==
+               {:error, {:not_contractive, :q}}
+
+      # shared unguarded references are explored once: x_i = x_{i+1} or x_{i+2}
+      chain =
+        Map.new(0..59, fn i -> {i, {:or, [{:var, i + 1}, {:var, i + 2}]}} end)
+        |> Map.merge(%{60 => integer(), 61 => atom()})
+
+      assert recursive_check(chain) == :ok
+      # every equation is then on a cycle, and any of them may be reported
+      assert {:error, {:not_contractive, name}} = recursive_check(Map.put(chain, 61, {:var, 0}))
+      assert name in 0..61
+
+      # unknown variables are reported before contractivity
+      assert recursive_check(%{x: {:or, [{:var, :x}, {:list, {:var, :unknown}}]}}) ==
+               {:error, {:unknown_variable, :unknown}}
+
+      assert_raise ArgumentError, ~r"invalid recursive equation term", fn ->
+        recursive_check(%{x: {:unknown, integer()}})
+      end
+    end
+  end
+
   describe "emptiness and subtyping" do
     test "emptiness" do
       # X = {X, X} is empty (no base case)
