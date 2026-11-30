@@ -7,6 +7,7 @@ defmodule Module.Types.RecursiveTest do
   use ExUnit.Case, async: true
 
   import Module.Types.Descr
+  import Module.Types.Of, only: [chardata: 0]
 
   setup do
     Process.flag(:max_heap_size, %{size: 25_000_000, kill: true, error_logger: false})
@@ -45,6 +46,33 @@ defmodule Module.Types.RecursiveTest do
   end
 
   describe "construction" do
+    test "chardata can be escaped and pretty printed" do
+      # Nodes are plain data, so they can be embedded in compiled code
+      {escaped, []} = chardata() |> Macro.escape() |> Code.eval_quoted()
+      assert escaped == chardata()
+
+      expected =
+        """
+        recur(
+          t1,
+          binary() or empty_list() or
+            non_empty_list(
+              recur(
+                t2,
+                binary() or empty_list() or integer() or non_empty_list(t2, binary() or empty_list())
+              ),
+              binary() or empty_list()
+            )
+        )
+        """
+        |> String.trim()
+
+      assert to_quoted_string(chardata()) == expected
+
+      assert to_quoted(tuple([atom([:file]), chardata()])) ==
+               {:{}, [], [to_quoted(atom([:file])), to_quoted(chardata())]}
+    end
+
     test "node infrastructure" do
       descr = integer()
 
@@ -658,6 +686,21 @@ defmodule Module.Types.RecursiveTest do
       assert subtype?(non_empty_list(integer(), empty_list()), chardata)
       assert subtype?(non_empty_list(binary(), binary()), chardata)
       refute subtype?(pid(), chardata)
+
+      ## The chardata/0 constructor is the real unicode:chardata()
+      assert subtype?(binary(), chardata())
+      assert subtype?(empty_list(), chardata())
+      assert subtype?(list(integer()), chardata())
+      assert subtype?(list(binary()), chardata())
+      assert subtype?(non_empty_list(integer(), binary()), chardata())
+      # nested chardata, which the equation above does not admit
+      assert subtype?(list(list(integer())), chardata())
+      assert subtype?(list(list(list(binary()))), chardata())
+      assert subtype?(list(non_empty_list(integer(), binary())), chardata())
+      refute subtype?(list(atom()), chardata())
+      refute subtype?(list(float()), chardata())
+      refute subtype?(non_empty_list(integer(), atom()), chardata())
+      refute subtype?(atom(), chardata())
 
       ## expression trees
       # Expr = integer() | {atom, Expr, Expr}, Binop = {atom, Expr, Expr}
