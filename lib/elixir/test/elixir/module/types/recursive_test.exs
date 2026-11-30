@@ -222,6 +222,23 @@ defmodule Module.Types.RecursiveTest do
       refute subtype?(non_empty_list(integer(), atom()), chardata)
     end
 
+    test "shares identical hoisted arguments" do
+      # x = nil or {x or integer(), ...} with seven identical arguments. Each
+      # argument is hoisted, and they must share one equation: as separate
+      # nodes, every one of them would be printed again inside the others.
+      arg = {:or, [{:var, :x}, integer()]}
+      %{x: hoisted} = recursive(%{x: {:or, [atom([nil]), {:tuple, List.duplicate(arg, 7)}]}})
+
+      %{x: by_hand} =
+        recursive(%{
+          x: {:or, [atom([nil]), {:tuple, List.duplicate({:var, :a}, 7)}]},
+          a: arg
+        })
+
+      assert equal?(hoisted, by_hand)
+      assert to_quoted_string(hoisted) == to_quoted_string(by_hand)
+    end
+
     test "supports intersections, differences, and negations" do
       # X = nil or {X and not nil} or {X}
       %{x: x} =

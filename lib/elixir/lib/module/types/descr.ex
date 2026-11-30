@@ -174,10 +174,14 @@ defmodule Module.Types.Descr do
                 "without going through a constructor"
     end
 
-    hoisted =
-      Enum.reduce(equations, %{}, fn {name, term}, acc ->
-        {term, _vars?, acc} = rec_hoist(term, name, [], acc)
-        Map.put(acc, name, term)
+    # Equations are visited in order, as the first occurrence of a hoisted
+    # argument names the equation that identical arguments share.
+    {hoisted, _shared} =
+      equations
+      |> Enum.sort()
+      |> Enum.reduce({%{}, %{}}, fn {name, term}, acc ->
+        {term, _vars?, {hoisted, shared}} = rec_hoist(term, name, [], acc)
+        {Map.put(hoisted, name, term), shared}
       end)
 
     key = :erlang.phash2(hoisted)
@@ -221,7 +225,9 @@ defmodule Module.Types.Descr do
   # Hoisting rewrites every constructor argument that mentions a variable
   # into a variable for a new equation. Auxiliary names are derived from the
   # owner equation and the path to the argument, so they are deterministic.
-  # It returns the new term, whether it mentions a variable, and the equations.
+  # Identical arguments share one equation, so they become a single node.
+  # It returns the new term, whether it mentions a variable, and the
+  # accumulator {equations, shared}, where shared maps hoisted terms to names.
   defp rec_hoist(term, _owner, _path, acc) when rec_type?(term),
     do: {term, false, acc}
 
@@ -268,9 +274,15 @@ defmodule Module.Types.Descr do
 
   defp rec_hoist_arg(term, owner, path, acc) do
     case rec_hoist(term, owner, path, acc) do
-      {term, true, acc} ->
-        name = {:aux, owner, Enum.reverse(path)}
-        {{:var, name}, true, Map.put(acc, name, term)}
+      {term, true, {hoisted, shared} = acc} ->
+        case shared do
+          %{^term => name} ->
+            {{:var, name}, true, acc}
+
+          %{} ->
+            name = {:aux, owner, Enum.reverse(path)}
+            {{:var, name}, true, {Map.put(hoisted, name, term), Map.put(shared, term, name)}}
+        end
 
       {term, false, acc} ->
         {term, false, acc}
