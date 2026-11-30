@@ -208,5 +208,21 @@ defmodule JSONTest do
                    "unexpected sequence \"\\\\ud8aa\\\\udcxx\" at position (byte offset) 1",
                    fn -> JSON.decode!("\"\\ud8aa\\udcxx\"") end
     end
+
+    test "custom decoders" do
+      digits = String.duplicate("9", 311)
+
+      assert JSON.decode("[null,123]rest", :acc, []) == {[nil, 123], :acc, "rest"}
+      assert JSON.decode(digits, :acc, []) == {:error, {:integer_too_large, 311}}
+
+      assert JSON.decode("null", :acc, null: false) == {false, :acc, ""}
+      assert JSON.decode("null", :acc, null: nil) == {nil, :acc, ""}
+      assert JSON.decode("[null,123]", :acc, null: :custom) == {[:custom, 123], :acc, ""}
+      assert JSON.decode(digits, :acc, null: :custom) == {:error, {:integer_too_large, 311}}
+
+      assert JSON.decode("[null,#{digits}]", :acc, integer: & &1) == {[nil, digits], :acc, ""}
+
+      assert JSON.decode("null", :acc, null: :first, null: :second) == {:second, :acc, ""}
+    end
   end
 end

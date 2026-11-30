@@ -414,12 +414,13 @@ defmodule JSON do
           {term(), term(), binary()} | {:error, decode_error_reason()}
   def decode(binary, acc, decoders) when is_binary(binary) and is_list(decoders) do
     decoders =
-      decoders
-      |> Keyword.put_new(:null, nil)
-      |> Keyword.put_new(:integer, &decode_integer/1)
+      case decoders do
+        [] -> %{null: nil, integer: &decode_integer/1}
+        _ -> Map.new([{:null, nil}, {:integer, &decode_integer/1} | decoders])
+      end
 
     try do
-      :json.decode(binary, acc, Map.new(decoders))
+      :json.decode(binary, acc, decoders)
     catch
       :error, :unexpected_end ->
         {:error, {:unexpected_end, byte_size(binary)}}
