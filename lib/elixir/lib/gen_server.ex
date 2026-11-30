@@ -570,7 +570,7 @@ defmodule GenServer do
   Returning `{:error, reason}` will cause `start_link/3` to return
   `{:error, reason}`.
 
-  Returning `{:stop, reason}` will the process to exit with reason `reason`,
+  Returning `{:stop, reason}` will cause the process to exit with reason `reason`,
   without entering the loop or calling `c:terminate/2`. `start_link/3` will
   return `{:error, reason}`, but only if the caller is trapping exits.
   """
@@ -578,6 +578,7 @@ defmodule GenServer do
               {:ok, state}
               | {:ok, state, timeout | :hibernate | {:continue, continue_arg :: term}}
               | :ignore
+              | {:error, reason :: term}
               | {:stop, reason :: term}
             when state: term
 
@@ -877,7 +878,7 @@ defmodule GenServer do
           | {:hibernate_after, timeout}
 
   @typedoc "Debug options supported by the `start*` functions"
-  @type debug :: [:trace | :log | :statistics | {:log_to_file, Path.t()}]
+  @type debug :: [:sys.debug_option() | {:log_to_file, Path.t()}]
 
   @typedoc """
   The server reference.

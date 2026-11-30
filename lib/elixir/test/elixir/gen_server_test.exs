@@ -10,6 +10,8 @@ defmodule GenServerTest do
   defmodule Stack do
     use GenServer
 
+    def init({:error, reason}), do: {:error, reason}
+
     def init(args) do
       {:ok, args}
     end
@@ -82,6 +84,10 @@ defmodule GenServerTest do
     assert_raise ArgumentError, ~r/Got: "my_gen_server_name"/, fn ->
       GenServer.start_link(Stack, [:hello], name: "my_gen_server_name")
     end
+  end
+
+  test "start_link/3 returns an init error to the caller" do
+    assert GenServer.start_link(Stack, {:error, :disabled}) == {:error, :disabled}
   end
 
   test "start_link/3 with via" do
