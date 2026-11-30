@@ -121,48 +121,28 @@ defmodule Module.Types.Descr do
 
   ## Nodes
 
-  # A node is built either from generators, as {id, state, generator}, or
-  # from syntactic equations, as {key, name, env}. In the latter, env holds
-  # the hoisted equations of the group and key is :erlang.phash2(env), shared
-  # by all of them. Such nodes are plain data, so they can be escaped.
-  defp make_node(id, state, generator), do: {id, state, generator}
+  # A node is built from syntactic equations, as {key, name, env}.
+  # env holds the hoisted equations of the group and key is :erlang.phash2(env),
+  # shared by all of them. Such nodes are plain data, so they can be escaped.
+  # As key is shared by the group, seen and printing maps are keyed by the
+  # whole node, so a node is identified by its content.
 
   defp expand_node({key, name, env}) when is_integer(key) and is_map(env),
     do: rec_eval(Map.fetch!(env, name), fn name -> {key, name, env} end, env)
-
-  defp expand_node({_id, state, generator}) do
-    recur = fn name ->
-      {id, generator} = Map.fetch!(state, name)
-      make_node(id, state, generator)
-    end
-
-    generator.(recur)
-  end
-
-  # Identifies a node in seen and printing maps. The key of a syntactic node
-  # is shared by its group, so syntactic nodes are identified by content.
-  defp node_id({key, _name, env} = node) when is_integer(key) and is_map(env), do: node
-  defp node_id({id, _state, _generator}), do: id
 
   defp empty_bdd_seen_key(kind_or_arity, bdd), do: [kind_or_arity | bdd]
 
   @doc """
   Builds recursive type nodes from mutually recursive equations.
 
-  Each equation is either a generator or a syntactic term.
-
-  Generators receive `recur`, which returns the node for a named equation.
-  A node must only be given directly as a constructor argument: set
-  operations unfold their operands, so applying one to a node from within
-  its own generator does not terminate.
-
-  Syntactic terms lift this restriction. A term is one of:
+  Each equation is a term, one of:
 
     * a type, such as `integer()` or a node from another recursive group
     * `{:var, name}` - a reference to an equation
     * `{:or, [term]}`, `{:and, [term]}`, `{:diff, term, term}`, `{:not, term}`
     * `{:list, term}`, `{:non_empty_list, term}`, `{:non_empty_list, term, tail}`
     * `{:tuple, [term]}`, `{:open_tuple, [term]}`
+    * `{:fun, [term], term}` - a function from the given arguments to a return
     * `{:closed_map, pairs}`, `{:open_map, pairs}`, where pairs are given as
       in `closed_map/1`, with terms in place of types
 
@@ -181,26 +161,31 @@ defmodule Module.Types.Descr do
   Only the given equations are returned, not the auxiliary ones.
   """
   def recursive(equations) when is_map(equations) do
-    if Enum.all?(equations, fn {_name, equation} -> is_function(equation, 1) end) do
-      recursive_generators(equations)
-    else
-      recursive_terms(equations)
-    end
-  end
+    case recursive_check(equations) do
+      :ok ->
+        :ok
 
-  defp recursive_generators(equations) do
-    state =
-      Map.new(equations, fn {name, generator} ->
-        {name, {make_ref(), generator}}
+      {:error, {:unknown_variable, name}} ->
+        raise ArgumentError, "unknown recursive variable #{inspect(name)}"
+
+      {:error, {:not_contractive, name}} ->
+        raise ArgumentError,
+              "recursive equation #{inspect(name)} is not contractive: it refers to itself " <>
+                "without going through a constructor"
+    end
+
+    hoisted =
+      Enum.reduce(equations, %{}, fn {name, term}, acc ->
+        {term, _vars?, acc} = rec_hoist(term, name, [], acc)
+        Map.put(acc, name, term)
       end)
 
-    Map.new(state, fn {name, {id, generator}} ->
-      {name, make_node(id, state, generator)}
-    end)
+    key = :erlang.phash2(hoisted)
+    Map.new(equations, fn {name, _term} -> {name, {key, name, hoisted}} end)
   end
 
   @doc """
-  Checks syntactic recursive equations, as accepted by `recursive/1`.
+  Checks recursive equations, as accepted by `recursive/1`.
 
   Returns `:ok` or one of:
 
@@ -226,30 +211,6 @@ defmodule Module.Types.Descr do
   catch
     {:unknown_variable, _} = error -> {:error, error}
     {:not_contractive, _} = error -> {:error, error}
-  end
-
-  defp recursive_terms(equations) do
-    case recursive_check(equations) do
-      :ok ->
-        :ok
-
-      {:error, {:unknown_variable, name}} ->
-        raise ArgumentError, "unknown recursive variable #{inspect(name)}"
-
-      {:error, {:not_contractive, name}} ->
-        raise ArgumentError,
-              "recursive equation #{inspect(name)} is not contractive: it refers to itself " <>
-                "without going through a constructor"
-    end
-
-    hoisted =
-      Enum.reduce(equations, %{}, fn {name, term}, acc ->
-        {term, _vars?, acc} = rec_hoist(term, name, [], acc)
-        Map.put(acc, name, term)
-      end)
-
-    key = :erlang.phash2(hoisted)
-    Map.new(equations, fn {name, _term} -> {name, {key, name, hoisted}} end)
   end
 
   # Types (descrs, :term, and nodes) are terms without variables.
@@ -328,6 +289,15 @@ defmodule Module.Types.Descr do
 
   defp rec_constructor({tag, types}) when tag in [:tuple, :open_tuple] and is_list(types),
     do: {types, fn types -> {tag, types} end}
+
+  defp rec_constructor({:fun, args, return}) when is_list(args) do
+    rebuild = fn values ->
+      {args, [return]} = Enum.split(values, -1)
+      {:fun, args, return}
+    end
+
+    {args ++ [return], rebuild}
+  end
 
   defp rec_constructor({tag, pairs}) when tag in [:closed_map, :open_map] and is_list(pairs) do
     values =
@@ -441,6 +411,10 @@ defmodule Module.Types.Descr do
 
   defp rec_eval({:open_tuple, types}, recur, hoisted),
     do: open_tuple(Enum.map(types, &rec_eval_arg(&1, recur, hoisted)))
+
+  defp rec_eval({:fun, args, return}, recur, hoisted),
+    do:
+      fun(Enum.map(args, &rec_eval_arg(&1, recur, hoisted)), rec_eval_arg(return, recur, hoisted))
 
   defp rec_eval({tag, _pairs} = term, recur, hoisted) when tag in [:closed_map, :open_map] do
     {values, rebuild} = rec_constructor(term)
@@ -824,12 +798,10 @@ defmodule Module.Types.Descr do
   defp empty_seen?(:term, _seen), do: false
 
   defp empty_seen?({_, _, _} = node, seen) do
-    id = node_id(node)
-
-    if :erlang.is_map_key(id, seen) do
+    if :erlang.is_map_key(node, seen) do
       true
     else
-      seen = Map.put(seen, id, true)
+      seen = Map.put(seen, node, true)
       empty_seen?(expand_node(node), seen)
     end
   end
@@ -1016,15 +988,13 @@ defmodule Module.Types.Descr do
   defp recursive_to_quoted(bound) do
     fn
       {_, _, _} = node, opts ->
-        id = node_id(node)
-
         case bound do
-          %{^id => name} ->
+          %{^node => name} ->
             {name, [], nil}
 
           %{} ->
             name = :"t#{map_size(bound) + 1}"
-            recur = recursive_to_quoted(Map.put(bound, id, name))
+            recur = recursive_to_quoted(Map.put(bound, node, name))
             {:recur, [], [{name, [], nil}, recur.(expand_node(node), opts)]}
         end
 
@@ -1038,10 +1008,6 @@ defmodule Module.Types.Descr do
 
   # Find recursive nodes without unfolding them. This walks every subterm,
   # including BDD leaves, which are 3-tuples too, so the checks are strict.
-  defp contains_recur?({id, state, generator})
-       when is_reference(id) and is_map(state) and is_function(generator, 1),
-       do: true
-
   defp contains_recur?({key, name, env})
        when is_integer(key) and is_map(env) and is_map_key(env, name),
        do: true
