@@ -523,6 +523,50 @@ defmodule CodeTest do
     end
   end
 
+  test "string_to_quoted!/2 heredoc columns account for indentation without changing contents" do
+    for opening <- [~s("""), ~s(~s"""), ~s(~S""")],
+        newline <- ["\n", "\r\n"],
+        indentation <- [0, 4, 8] do
+      source = Enum.join([opening, "    keep", ~S(  #{a}), ~s(  """ <> b)], newline)
+
+      quoted =
+        Code.string_to_quoted!(source,
+          columns: true,
+          token_metadata: true,
+          line: 10,
+          column: 20,
+          indentation: indentation
+        )
+
+      assert {:<>, meta, [heredoc, {:b, b_meta, nil}]} = quoted
+      assert meta[:line] == 13
+      assert meta[:column] == indentation + 7
+      assert b_meta[:column] == indentation + 10
+
+      literal =
+        case heredoc do
+          {sigil, _, [literal, []]} when sigil in [:sigil_s, :sigil_S] -> literal
+          literal -> literal
+        end
+
+      assert {:<<>>, literal_meta, parts} = literal
+      assert literal_meta[:indentation] == 2
+      assert literal_meta[:column] == 20
+
+      prefix = "  keep" <> newline
+
+      if opening == ~s(~S""") do
+        assert parts == [prefix <> ~S(#{a}) <> newline]
+      else
+        assert [^prefix, {:"::", _, [call, {:binary, _, nil}]}, ^newline] = parts
+        assert {{:., call_start, [Kernel, :to_string]}, call_meta, [{:a, a_meta, nil}]} = call
+        assert call_start == [line: 12, column: indentation + 3]
+        assert a_meta == [line: 12, column: indentation + 5]
+        assert call_meta[:closing] == [line: 12, column: indentation + 6]
+      end
+    end
+  end
+
   test "string_to_quoted!/2 errors take lines/columns/indentation into account" do
     assert_exception(
       SyntaxError,

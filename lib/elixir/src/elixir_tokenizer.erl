@@ -808,7 +808,8 @@ handle_heredocs(T, Line, Column, H, Scope, Tokens) ->
     {ok, NewLine, NewColumn, Parts, Rest, _Done, NewScope} ->
       case unescape_tokens(Parts, Line, Column, NewScope) of
         {ok, Unescaped} ->
-          Token = {heredoc_type(H), {Line, Column, nil}, NewColumn - 4, Unescaped},
+          Indentation = heredoc_indentation(NewColumn, Scope),
+          Token = {heredoc_type(H), {Line, Column, nil}, Indentation, Unescaped},
           tokenize(Rest, NewLine, NewColumn, NewScope, [Token | Tokens]);
 
         {error, Reason} ->
@@ -1174,6 +1175,11 @@ collect_modifiers(Rest, Column, Buffer) ->
 
 %% Heredocs
 
+heredoc_indentation(Column, Scope) ->
+  %% The column after the closing delimiter includes the configured column
+  %% offset, which is not part of the physical indentation of the heredoc.
+  Column - Scope#elixir_tokenizer.column - 3.
+
 extract_heredoc_with_interpolation(Line, Column, Scope, Interpol, T, H) ->
   case extract_heredoc_header(T) of
     {ok, Headerless} ->
@@ -1182,7 +1188,7 @@ extract_heredoc_with_interpolation(Line, Column, Scope, Interpol, T, H) ->
       %% in the final heredoc body three lines below.
       case elixir_interpolation:extract(Line, Column, Scope, Interpol, [$\n|Headerless], [H,H,H]) of
         {NewLine, NewColumn, Parts0, Rest, Done, InterScope} ->
-          Indent = NewColumn - 4,
+          Indent = heredoc_indentation(NewColumn, Scope),
           Fun = fun(Part, Acc) -> extract_heredoc_indent(Part, Acc, Indent) end,
           {Parts1, {ShouldWarn, _}} = lists:mapfoldl(Fun, {false, Line}, Parts0),
           Parts2 = extract_heredoc_head(Parts1),
@@ -1793,7 +1799,7 @@ tokenize_sigil_contents([H, H, H | T] = Original, [S | _] = SigilName, Line, Col
     when ?is_quote(H) ->
   case extract_heredoc_with_interpolation(Line, Column, Scope, ?is_downcase(S), T, H) of
     {ok, NewLine, NewColumn, Parts, Rest, Done, NewScope} ->
-      Indentation = NewColumn - 4,
+      Indentation = heredoc_indentation(NewColumn, Scope),
       add_sigil_token(SigilName, Line, Column, NewLine, NewColumn, Parts, Rest, Done, NewScope, Tokens, Indentation, <<H, H, H>>);
 
     {error, Reason} ->
