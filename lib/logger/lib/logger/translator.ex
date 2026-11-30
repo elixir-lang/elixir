@@ -36,11 +36,10 @@ defmodule Logger.Translator do
   @doc """
   Callback for translating a logger message.
   """
-  @callback translate(Logger.level(), Logger.level(), :format | :report, :logger.report()) ::
-              {:ok, iodata, keyword}
-              | {:ok, iodata}
-              | :skip
-              | :none
+  @callback translate(Logger.level(), Logger.level(), :format, {:io.format(), [term]}) ::
+              {:ok, IO.chardata(), keyword} | {:ok, IO.chardata()} | :skip | :none
+  @callback translate(Logger.level(), Logger.level(), :report, {label :: term, report :: term}) ::
+              {:ok, IO.chardata(), keyword} | {:ok, IO.chardata()} | :skip | :none
 
   @doc """
   Built-in translation function.
