@@ -952,16 +952,27 @@ defmodule Time do
       (hour1 - hour2) * 3_600_000_000 + (minute1 - minute2) * 60_000_000 +
         (second1 - second2) * 1_000_000 + (microsecond1 - microsecond2)
 
-    System.convert_time_unit(total, :microsecond, unit)
+    convert_diff(total, unit)
   end
 
   def diff(time1, time2, unit) do
     fraction1 = to_day_fraction(time1)
     fraction2 = to_day_fraction(time2)
 
-    Calendar.ISO.iso_days_to_unit({0, fraction1}, unit) -
-      Calendar.ISO.iso_days_to_unit({0, fraction2}, unit)
+    total =
+      Calendar.ISO.iso_days_to_unit({0, fraction1}, :microsecond) -
+        Calendar.ISO.iso_days_to_unit({0, fraction2}, :microsecond)
+
+    convert_diff(total, unit)
   end
+
+  # System.convert_time_unit/3 rounds negative values towards
+  # negative infinity, so we convert the absolute value instead.
+  defp convert_diff(total, unit) when total < 0,
+    do: -System.convert_time_unit(-total, :microsecond, unit)
+
+  defp convert_diff(total, unit),
+    do: System.convert_time_unit(total, :microsecond, unit)
 
   @doc """
   Returns the given time with the microsecond field truncated to the given
