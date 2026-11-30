@@ -144,6 +144,7 @@ The following bug fixes may break applications relying on the broken behaviour:
   * [Kernel] Skip non-matching chunks in bitstring generators instead of halting the comprehension in some cases, such as with `:uniq`
   * [Kernel] Support Erlang modules in `import Mod, only: :sigils`
   * [Kernel] Warn on modules defined more than once in the same compilation (regression from previous Elixir versions)
+  * [Kernel] Preserve warnings coming from unquoted expressions into quotes
   * [Kernel.CLI] Keep the exit status when the error cannot be printed to stderr
   * [Kernel.ParallelCompiler] Do not leak processes when compilation fails
   * [Kernel.ParallelCompiler] Release `Code.ensure_compiled/1` deadlocks regardless of `:max_concurrency`
