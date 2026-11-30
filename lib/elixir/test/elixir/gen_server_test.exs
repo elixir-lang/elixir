@@ -161,6 +161,36 @@ defmodule GenServerTest do
     GenServer.stop(pid)
   end
 
+  if System.otp_release() >= "28" do
+    defmodule Timer do
+      use GenServer
+
+      def init({parent, action}), do: {:ok, parent, action}
+
+      def handle_info(message, parent) do
+        send(parent, message)
+        {:noreply, parent}
+      end
+    end
+
+    test "timeout and hibernate actions deliver custom messages" do
+      for tag <- [:timeout, :hibernate] do
+        message = make_ref()
+        deadline = System.monotonic_time(:millisecond)
+
+        for action <- [
+              {tag, 0, message},
+              {tag, 0, message, {:abs, false}},
+              {tag, deadline, message, abs: true}
+            ] do
+          assert {:ok, pid} = GenServer.start_link(Timer, {self(), action})
+          assert_receive ^message
+          GenServer.stop(pid)
+        end
+      end
+    end
+  end
+
   test "abcast/3", %{test: name} do
     {:ok, _} = GenServer.start_link(Stack, [], name: name)
 

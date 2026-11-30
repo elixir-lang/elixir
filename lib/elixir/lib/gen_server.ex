@@ -387,6 +387,19 @@ defmodule GenServer do
       Process.alive?(counter_pid)
       #=> false
 
+  ### Timeouts with custom messages
+
+  On Erlang/OTP 28 and later, callbacks can return `{:timeout, time, message}`
+  as the action to deliver `message` to `c:handle_info/2` when the timeout
+  expires. A relative timeout of `0` delivers the message before any queued
+  messages. An ordinary message received before expiry cancels the timeout.
+  System messages do not restart it.
+
+  Use `{:hibernate, time, message}` to hibernate while waiting. Both forms
+  accept a fourth element, either `{:abs, boolean}` or a list of such options.
+  With `abs: true`, the time is an absolute deadline in monotonic milliseconds,
+  for example `{:timeout, System.monotonic_time(:millisecond) + 1000, :tick, abs: true}`.
+
   ## When (not) to use a GenServer
 
   So far, we have learned that a `GenServer` can be used as a supervised process
@@ -576,7 +589,7 @@ defmodule GenServer do
   """
   @callback init(init_arg :: term) ::
               {:ok, state}
-              | {:ok, state, timeout | :hibernate | {:continue, continue_arg :: term}}
+              | {:ok, state, action}
               | :ignore
               | {:stop, reason :: term}
             when state: term
@@ -630,9 +643,8 @@ defmodule GenServer do
   process exits without replying as the caller will be blocking awaiting a
   reply.
 
-  Returning `{:noreply, new_state, timeout | :hibernate | {:continue, continue_arg}}`
-  is similar to `{:noreply, new_state}` except a timeout, hibernation or continue
-  occurs as with a `:reply` tuple.
+  Returning `{:noreply, new_state, action}`
+  performs the same `t:action/0` as a `:reply` tuple.
 
   Returning `{:stop, reason, reply, new_state}` stops the loop and `c:terminate/2`
   is called with reason `reason` and state `new_state`. Then, the `reply` is sent
@@ -646,10 +658,9 @@ defmodule GenServer do
   """
   @callback handle_call(request :: term, from, state :: term) ::
               {:reply, reply, new_state}
-              | {:reply, reply, new_state,
-                 timeout | :hibernate | {:continue, continue_arg :: term}}
+              | {:reply, reply, new_state, action}
               | {:noreply, new_state}
-              | {:noreply, new_state, timeout | :hibernate | {:continue, continue_arg :: term}}
+              | {:noreply, new_state, action}
               | {:stop, reason, reply, new_state}
               | {:stop, reason, new_state}
             when reply: term, new_state: term, reason: term
@@ -684,7 +695,7 @@ defmodule GenServer do
   """
   @callback handle_cast(request :: term, state :: term) ::
               {:noreply, new_state}
-              | {:noreply, new_state, timeout | :hibernate | {:continue, continue_arg :: term}}
+              | {:noreply, new_state, action}
               | {:stop, reason :: term, new_state}
             when new_state: term
 
@@ -692,7 +703,7 @@ defmodule GenServer do
   Invoked to handle all other messages.
 
   `msg` is the message and `state` is the current state of the `GenServer`. When
-  a timeout occurs the message is `:timeout`.
+  a timeout occurs the message is `:timeout` or the custom timeout message.
 
   Return values are the same as `c:handle_cast/2`.
 
@@ -701,7 +712,7 @@ defmodule GenServer do
   """
   @callback handle_info(msg :: :timeout | term, state :: term) ::
               {:noreply, new_state}
-              | {:noreply, new_state, timeout | :hibernate | {:continue, continue_arg :: term}}
+              | {:noreply, new_state, action}
               | {:stop, reason :: term, new_state}
             when new_state: term
 
@@ -718,7 +729,7 @@ defmodule GenServer do
   """
   @callback handle_continue(continue_arg, state :: term) ::
               {:noreply, new_state}
-              | {:noreply, new_state, timeout | :hibernate | {:continue, continue_arg}}
+              | {:noreply, new_state, action}
               | {:stop, reason :: term, new_state}
             when new_state: term, continue_arg: term
 
@@ -858,6 +869,25 @@ defmodule GenServer do
                       format_status: 1,
                       format_status: 2,
                       handle_continue: 2
+
+  @typedoc """
+  Action performed after initialization or handling a message.
+
+  Tagged timeout and hibernation actions require Erlang/OTP 28 or later.
+  See the "Timeouts" section above.
+  """
+  @typedoc since: "1.22.0"
+  @type action ::
+          timeout
+          | :hibernate
+          | {:continue, term}
+          | {:timeout | :hibernate, timeout, message :: term}
+          | {:timeout | :hibernate, integer | :infinity, message :: term,
+             timeout_option | [timeout_option]}
+
+  @typedoc "Selects an absolute monotonic deadline for a timeout on Erlang/OTP 28 and later."
+  @typedoc since: "1.22.0"
+  @type timeout_option :: {:abs, boolean}
 
   @typedoc "Return values of `start*` functions"
   @type on_start :: {:ok, pid} | :ignore | {:error, {:already_started, pid} | term}
