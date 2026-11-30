@@ -20,7 +20,7 @@ defmodule Logger.Backends.HandlerTest do
     end
 
     def t(:debug, :info, :report, {:logger, %{world: :ok}}) do
-      {:ok, "rewritten"}
+      {:ok, ~c"世界"}
     end
 
     def t(:debug, :info, :report, {:logger, %{error: error}}) do
@@ -83,7 +83,7 @@ defmodule Logger.Backends.HandlerTest do
 
     assert capture_log(fn ->
              :logger.info(%{world: :ok})
-           end) =~ "[info] rewritten"
+           end) =~ "[info] 世界"
   after
     assert Logger.remove_translator({CustomTranslator, :t})
   end
