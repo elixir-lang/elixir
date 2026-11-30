@@ -6,7 +6,9 @@
 
 # Changelog for Elixir v1.21
 
-## v1.21.0-dev
+## v1.21.0-rc.0
+
+This release focuses on improving the performance and fixing bugs in Elixir. Several techniques, such as property-based testing, fuzzing, and proof assistants have been used to uncover bugs in the compiler and the type system.
 
 ### 1. Enhancements
 
