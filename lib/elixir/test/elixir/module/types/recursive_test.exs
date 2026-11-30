@@ -282,6 +282,33 @@ defmodule Module.Types.RecursiveTest do
       assert subtype?(tuple([atom([nil])]), escaped)
     end
 
+    test "identifies nodes by their equations" do
+      equations = %{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}
+
+      # The same equations give the same node, wherever they are built
+      assert recursive(equations) == recursive(equations)
+
+      # Other equations give another node, even for the same type
+      other = recursive(%{y: {:or, [atom([nil]), {:tuple, [{:var, :y}]}]}}).y
+      assert other != recursive(equations).x
+      assert equal?(other, recursive(equations).x)
+    end
+
+    test "accepts nodes of other groups as types" do
+      # child = nil or {child} and parent = nil or {child, parent}. Both
+      # equations are named :x, and each :x refers to its own group.
+      child = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}).x
+      parent = recursive(%{x: {:or, [atom([nil]), {:tuple, [child, {:var, :x}]}]}}).x
+
+      assert parent != child
+      assert subtype?(tuple([tuple([atom([nil])]), atom([nil])]), parent)
+      refute subtype?(tuple([integer(), atom([nil])]), parent)
+      refute subtype?(tuple([atom([nil]), tuple([atom([nil])])]), parent)
+
+      {escaped, []} = parent |> Macro.escape() |> Code.eval_quoted()
+      assert escaped == parent
+    end
+
     test "rejects invalid equations" do
       assert_raise ArgumentError, ~r"recursive equation :x is not contractive", fn ->
         recursive(%{x: {:or, [{:var, :x}, integer()]}})
