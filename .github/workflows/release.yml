@@ -320,15 +320,16 @@ jobs:
     concurrency: builds-hex-pm
     environment: release
 
+    permissions:
+      contents: read
+      id-token: write
+
     env:
-      AWS_ACCESS_KEY_ID: ${{ secrets.HEX_AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HEX_AWS_SECRET_ACCESS_KEY }}
-      AWS_REGION: ${{ vars.HEX_AWS_REGION }}
       AWS_S3_BUCKET: ${{ vars.HEX_AWS_S3_BUCKET }}
 
     steps:
       - name: "Check if variables are set up"
-        if: "${{ ! vars.HEX_AWS_REGION }}"
+        if: "${{ ! vars.HEX_AWS_REGION || ! vars.HEX_AWS_ROLE_ARN }}"
         run: |
           echo "Required variables for uploading to hex.pm are not set up, skipping..."
           exit 1
@@ -337,6 +338,13 @@ jobs:
         with:
           pattern: "{sign-*-elixir-otp-*,Docs}"
           merge-multiple: true
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          aws-region: ${{ vars.HEX_AWS_REGION }}
+          role-to-assume: ${{ vars.HEX_AWS_ROLE_ARN }}
+          role-session-name: elixir-release-${{ github.run_id }}
 
       - name: Init purge keys file
         run: |
