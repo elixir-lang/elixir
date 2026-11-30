@@ -100,17 +100,17 @@ defmodule TimeTest do
     time2 = ~T[10:00:04.123]
     time1_holocene = ~T[05:02:01.234 Calendar.Holocene]
 
-    assert Time.diff(time1, time2) == -17883
+    assert Time.diff(time1, time2) == -17882
     assert Time.diff(time1, time2, :hour) == -4
     assert Time.diff(time1, time2, :minute) == -298
-    assert Time.diff(time1, time2, :second) == -17883
+    assert Time.diff(time1, time2, :second) == -17882
     assert Time.diff(time1, time2, :millisecond) == -17_882_889
     assert Time.diff(time1, time2, :microsecond) == -17_882_889_000
 
-    assert Time.diff(time1_holocene, time2) == -17883
+    assert Time.diff(time1_holocene, time2) == -17882
     assert Time.diff(time1_holocene, time2, :hour) == -4
     assert Time.diff(time1_holocene, time2, :minute) == -298
-    assert Time.diff(time1_holocene, time2, :second) == -17883
+    assert Time.diff(time1_holocene, time2, :second) == -17882
     assert Time.diff(time1_holocene, time2, :millisecond) == -17_882_889
     assert Time.diff(time1_holocene, time2, :microsecond) == -17_882_889_000
 
@@ -119,6 +119,12 @@ defmodule TimeTest do
     assert Time.diff(~T[23:59:59.999999], ~T[00:00:00.000001], :hour) == 23
     assert Time.diff(~T[00:00:00.000001], ~T[23:59:59.999999], :hour) == -23
     assert Time.diff(~T[00:00:00.000001], ~T[23:59:59.999999], :minute) == -1439
+
+    # Fractional negative differences are truncated towards zero
+    assert Time.diff(~T[00:00:00.000000], ~T[00:00:05.000001]) == -5
+    assert Time.diff(~T[00:00:00.000000], ~T[00:00:05.000001], :millisecond) == -5000
+    assert Time.diff(~T[00:00:00.000000], ~T[00:00:00.000001]) == 0
+    assert Time.diff(~T[00:00:00.000000 Calendar.Holocene], ~T[00:00:05.000001]) == -5
   end
 
   test "truncate/2" do

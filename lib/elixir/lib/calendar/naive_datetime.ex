@@ -574,7 +574,11 @@ defmodule NaiveDateTime do
       (naive_datetime1 |> to_iso_days() |> Calendar.ISO.iso_days_to_unit(:microsecond)) -
         (naive_datetime2 |> to_iso_days() |> Calendar.ISO.iso_days_to_unit(:microsecond))
 
-    System.convert_time_unit(diff_microsecond, :microsecond, unit)
+    if diff_microsecond < 0 do
+      -System.convert_time_unit(-diff_microsecond, :microsecond, unit)
+    else
+      System.convert_time_unit(diff_microsecond, :microsecond, unit)
+    end
   end
 
   @doc """

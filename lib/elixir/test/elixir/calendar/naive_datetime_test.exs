@@ -188,6 +188,23 @@ defmodule NaiveDateTimeTest do
   end
 
   describe "diff" do
+    test "truncates fractional negative differences towards zero" do
+      earlier = ~N[2026-01-01 00:00:00.000000]
+      later = ~N[2026-01-01 00:00:05.000001]
+
+      assert NaiveDateTime.diff(later, earlier) == 5
+      assert NaiveDateTime.diff(earlier, later) == -5
+      assert NaiveDateTime.diff(earlier, later, :millisecond) == -5000
+      assert NaiveDateTime.diff(earlier, later, 10) == -50
+      assert NaiveDateTime.diff(earlier, ~N[2026-01-01 00:00:00.000001]) == 0
+
+      assert NaiveDateTime.diff(earlier, later) ==
+               DateTime.diff(
+                 DateTime.from_naive!(earlier, "Etc/UTC"),
+                 DateTime.from_naive!(later, "Etc/UTC")
+               )
+    end
+
     test "with other calendars" do
       assert ~N[2000-01-01 12:34:15.123456]
              |> NaiveDateTime.convert!(Calendar.Holocene)
