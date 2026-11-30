@@ -387,7 +387,7 @@ defmodule Application do
   defined in the application's (and any included applications') specification,
   in the order they are listed in.
   """
-  @callback start_phase(phase :: term, start_type, phase_args :: term) ::
+  @callback start_phase(phase :: atom, start_type, phase_args :: term) ::
               :ok | {:error, reason :: term}
 
   @doc """
