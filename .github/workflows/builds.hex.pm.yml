@@ -31,6 +31,15 @@ jobs:
             otp_version: "27.0"
             build_docs: build_docs
     runs-on: ubuntu-22.04
+    environment: release
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      AWS_S3_BUCKET: ${{ vars.HEX_AWS_S3_BUCKET }}
+
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,13 +74,15 @@ jobs:
           }
           EOF
           chmod +x utils.sh
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          aws-region: ${{ vars.HEX_AWS_REGION }}
+          role-to-assume: ${{ vars.HEX_AWS_ROLE_ARN }}
+          role-session-name: elixir-release-${{ github.run_id }}
       - name: Upload Docs to S3
         if: ${{ matrix.build_docs }}
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.HEX_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.HEX_AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: ${{ secrets.HEX_AWS_REGION }}
-          AWS_S3_BUCKET: ${{ secrets.HEX_AWS_S3_BUCKET }}
           FASTLY_REPO_SERVICE_ID: ${{ secrets.HEX_FASTLY_REPO_SERVICE_ID }}
           FASTLY_BUILDS_SERVICE_ID: ${{ secrets.HEX_FASTLY_BUILDS_SERVICE_ID }}
           FASTLY_KEY: ${{ secrets.HEX_FASTLY_KEY }}
@@ -92,10 +103,6 @@ jobs:
           done
       - name: Upload Precompiled to S3
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.HEX_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.HEX_AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: ${{ secrets.HEX_AWS_REGION }}
-          AWS_S3_BUCKET: ${{ secrets.HEX_AWS_S3_BUCKET }}
           FASTLY_REPO_SERVICE_ID: ${{ secrets.HEX_FASTLY_REPO_SERVICE_ID }}
           FASTLY_BUILDS_SERVICE_ID: ${{ secrets.HEX_FASTLY_BUILDS_SERVICE_ID }}
           FASTLY_KEY: ${{ secrets.HEX_FASTLY_KEY }}
@@ -109,10 +116,6 @@ jobs:
           fi
       - name: Update builds txt
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.HEX_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.HEX_AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: ${{ secrets.HEX_AWS_REGION }}
-          AWS_S3_BUCKET: ${{ secrets.HEX_AWS_S3_BUCKET }}
           FASTLY_REPO_SERVICE_ID: ${{ secrets.HEX_FASTLY_REPO_SERVICE_ID }}
           FASTLY_BUILDS_SERVICE_ID: ${{ secrets.HEX_FASTLY_BUILDS_SERVICE_ID }}
           FASTLY_KEY: ${{ secrets.HEX_FASTLY_KEY }}
