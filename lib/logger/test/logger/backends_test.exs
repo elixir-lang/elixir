@@ -105,6 +105,11 @@ defmodule Logger.BackendsTest do
       :sys.suspend(Logger)
       for _ <- 1..10, do: Logger.warning("warning!")
       :sys.resume(Logger)
+
+      # The first event after resume makes Logger.Backends.Config notify
+      # Logger that it is discarding. That notification may come after the
+      # first flush, but it is handled before the second one.
+      Logger.flush()
       Logger.flush()
       send(Logger, {Logger.Backends.Config, :update_counter})
     end)
