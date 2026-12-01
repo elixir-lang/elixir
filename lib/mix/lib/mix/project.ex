@@ -271,7 +271,7 @@ defmodule Mix.Project do
     end
   end
 
-  @preferred_envs [test: :test, "test.coverage": :test]
+  @preferred_envs [test: :test, "test.coverage": :test, "test.failures": :test]
 
   defp push_config(module, app) do
     with {state_loader, task} <- Mix.ProjectStack.pop_post_config(:state_loader) do

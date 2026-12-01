@@ -673,6 +673,7 @@ defmodule Mix.Tasks.Test do
       end
 
     # Configure ExUnit now and then again so the task options override test_helper.exs
+    previous_manifest_path = Application.fetch_env(:ex_unit, :failures_manifest_path)
     {ex_unit_opts, allowed_files} = process_ex_unit_opts(opts)
     ExUnit.configure(ex_unit_opts)
 
@@ -778,6 +779,12 @@ defmodule Mix.Tasks.Test do
         end
 
         :ok
+    after
+      # Each umbrella app must resolve its own default manifest path.
+      case previous_manifest_path do
+        {:ok, path} -> Application.put_env(:ex_unit, :failures_manifest_path, path)
+        :error -> Application.delete_env(:ex_unit, :failures_manifest_path)
+      end
     end
   end
 
@@ -1037,7 +1044,8 @@ defmodule Mix.Tasks.Test do
 
   @manifest_file_name ".mix_test_failures"
 
-  defp get_manifest_path(opts) do
+  @doc false
+  def get_manifest_path(opts) do
     opts[:failures_manifest_path] ||
       Application.get_env(:ex_unit, :failures_manifest_path) ||
       Path.join(Mix.Project.manifest_path(), @manifest_file_name)
