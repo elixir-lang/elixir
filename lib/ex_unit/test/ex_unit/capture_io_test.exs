@@ -455,7 +455,10 @@ defmodule ExUnit.CaptureIOTest do
         spawn_link(fn ->
           capture_io(:stderr, [input: "first"], fn ->
             send(parent, {self(), :logged})
-            Process.sleep(:infinity)
+
+            receive do
+              :release -> :ok
+            end
           end)
         end)
 
@@ -475,6 +478,11 @@ defmodule ExUnit.CaptureIOTest do
           :io.put_chars(:standard_error, "b")
         end)
       end
+
+      # Release the capture before the next test captures :stderr
+      ref = Process.monitor(pid)
+      send(pid, :release)
+      assert_receive {:DOWN, ^ref, _, _, _}
     end
 
     test "does not leak StringIO when named device does not exist" do
@@ -485,8 +493,14 @@ defmodule ExUnit.CaptureIOTest do
         capture_io(:unknown_device, fn -> :ok end)
       end
 
+      # The StringIO replies to close before it exits, so it may still
+      # monitor the capture server: it must exit.
       {:monitored_by, new_monitored_by} = Process.info(capture_server, :monitored_by)
-      assert new_monitored_by -- old_monitored_by == []
+
+      for pid <- new_monitored_by -- old_monitored_by do
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, _, _, _}
+      end
     end
 
     test "no leakage on failures" do
