@@ -823,7 +823,8 @@ defmodule Module.Types.Expr do
 
     # Propagate the refinement to variables bound by the same pattern
     if refined? and context.vars[version].deps != %{} and stack.reverse_arrow in [nil, :cache] do
-      {type, Pattern.of_changed([version], stack, context)}
+      refinement = Of.body_refinement(type, expected)
+      {type, Pattern.of_changed([{version, refinement}], stack, context)}
     else
       {type, context}
     end

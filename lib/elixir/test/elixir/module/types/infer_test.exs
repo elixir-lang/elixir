@@ -151,7 +151,7 @@ defmodule Module.Types.InferTest do
         end
       end)
 
-    assert stderr =~ "the following pattern will never match"
+    assert stderr =~ "incompatible types assigned to \"x\""
 
     assert types[{:fun, 1}] ==
              {:infer, [term()], [{[atom()], dynamic(none())}, {[term()], atom([:other])}]}

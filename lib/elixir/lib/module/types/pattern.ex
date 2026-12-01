@@ -65,28 +65,38 @@ defmodule Module.Types.Pattern do
 
   @doc """
   Refine the dependencies of variables represented by version.
+
+  Each entry is a `{version, refinement}` tuple, where `refinement` is
+  the type the variable was intersected with, or nil if unknown.
+  Since `old_type and refinement` is the new type of the variable and
+  dependencies were already computed from `old_type`, the refinement
+  is enough to refine the patterns built from the variable, which keeps
+  the refined types smaller. See `of_changed_overrides/4`.
   """
   def of_changed([], _stack, context) do
     context
   end
 
-  def of_changed([_ | _] = versions, stack, %{vars: vars} = context) do
+  def of_changed([_ | _] = refinements, stack, %{vars: vars} = context) do
     {changed, seen} =
-      Enum.reduce(versions, {[], []}, fn version, changed_seen ->
+      Enum.reduce(refinements, {%{}, []}, fn {version, refinement}, changed_seen ->
         %{^version => %{deps: deps}} = vars
 
         # An optimized version for of_changed_seen for the first pass
         deps
         |> Map.keys()
         |> Enum.reduce(changed_seen, fn dep_version, {changed, seen} ->
-          {[{dep_version, version} | changed], [[version | dep_version] | seen]}
+          changed =
+            Map.update(changed, dep_version, {version, refinement}, fn _ -> {version, nil} end)
+
+          {changed, [[version | dep_version] | seen]}
         end)
       end)
 
-    of_changed_deps(:maps.from_list(changed), Map.from_keys(seen, true), stack, context)
+    of_changed_deps(changed, Map.from_keys(seen, true), stack, context)
   end
 
-  defp of_changed_seen(deps, version, source_version, changed_seen) do
+  defp of_changed_seen(deps, version, refinement, source_version, changed_seen) do
     deps
     |> Map.keys()
     |> Enum.reduce(changed_seen, fn
@@ -100,8 +110,16 @@ defmodule Module.Types.Pattern do
         edge = [version | dep_version]
 
         case seen do
-          %{^edge => _} -> {changed, seen}
-          %{} -> {Map.put(changed, dep_version, version), Map.put(seen, edge, true)}
+          %{^edge => _} ->
+            {changed, seen}
+
+          # If the dependency changed because of several variables,
+          # we compute it from all of their types.
+          %{} when is_map_key(changed, dep_version) ->
+            {Map.put(changed, dep_version, {version, nil}), Map.put(seen, edge, true)}
+
+          %{} ->
+            {Map.put(changed, dep_version, {version, refinement}), Map.put(seen, edge, true)}
         end
     end)
   end
@@ -113,56 +131,93 @@ defmodule Module.Types.Pattern do
   defp of_changed_deps(previous_changed, seen, stack, context) do
     {{changed, seen}, context} =
       Enum.reduce(previous_changed, {{%{}, seen}, context}, fn
-        {version, source_version}, {changed_seen, context} ->
-          {deps, context} = of_changed_var(version, stack, context)
-          {of_changed_seen(deps, version, source_version, changed_seen), context}
+        {version, {source_version, source_refinement}}, {changed_seen, context} ->
+          {deps, refinement, context} =
+            of_changed_var(version, source_version, source_refinement, stack, context)
+
+          {of_changed_seen(deps, version, refinement, source_version, changed_seen), context}
       end)
 
     of_changed_deps(changed, seen, stack, context)
   end
 
-  defp of_changed_var(version, stack, context) do
+  defp of_changed_var(version, source_version, source_refinement, stack, context) do
     case context.vars do
       %{^version => %{type: old_type, deps: deps, paths: paths} = data}
       when not is_map_key(data, :errored) ->
         try do
-          Enum.reduce(paths, {%{}, context}, fn
-            %{var: var, expr: expr, root: root, path: path}, {new_deps, context} ->
-              actual = of_pattern_tree(root, stack, context)
+          {deps, refinements, context} =
+            Enum.reduce(paths, {%{}, [], context}, fn
+              %{var: var, expr: expr, root: root, path: path}, {new_deps, refinements, context} ->
+                overrides = of_changed_overrides(path, version, source_version, source_refinement)
+                actual = of_pattern_tree(root, stack, context, overrides)
 
-              case of_pattern_var(path, actual, context) do
-                {:ok, new_type} ->
-                  # Optimization: if current type is already a subtype,
-                  # there is nothing to refine
-                  if old_type != term() and subtype?(old_type, new_type) do
-                    {new_deps, context}
-                  else
-                    case Of.refine_head_var(version, new_type, expr, stack, context) do
-                      {:ok, _type, context} ->
-                        # Return the actual deps to be recomputed
-                        {deps, context}
+                case of_pattern_var(path, actual, context) do
+                  {:ok, new_type} ->
+                    # Optimization: if current type is already a subtype,
+                    # there is nothing to refine
+                    if old_type != term() and subtype?(old_type, new_type) do
+                      {new_deps, refinements, context}
+                    else
+                      case Of.refine_head_var(version, new_type, expr, stack, context) do
+                        {:ok, _type, context} ->
+                          # Return the actual deps to be recomputed
+                          {deps, [new_type | refinements], context}
 
-                      {:error, _old_type, error_context} ->
-                        if match_error?(var, new_type) do
-                          throw(badmatch_error(var, expr, stack, context))
-                        else
-                          throw(badvar_error(var, old_type, new_type, stack, error_context))
-                        end
+                        {:error, _old_type, error_context} ->
+                          if match_error?(var, new_type) do
+                            throw(badmatch_error(var, expr, stack, context))
+                          else
+                            throw(badvar_error(var, old_type, new_type, stack, error_context))
+                          end
+                      end
                     end
-                  end
 
-                :error ->
-                  throw(badmatch_error(var, expr, stack, context))
-              end
-          end)
+                  :error ->
+                    throw(badmatch_error(var, expr, stack, context))
+                end
+            end)
+
+          # The refinement is propagated to the next variables
+          # only if the variable was refined once
+          case refinements do
+            [refinement] -> {deps, refinement, context}
+            _ -> {deps, nil, context}
+          end
         catch
-          context -> {%{}, context}
+          context -> {%{}, nil, context}
         end
 
       _ ->
-        {%{}, context}
+        {%{}, nil, context}
     end
   end
+
+  # When the variable is the whole pattern (the path is empty), we compute
+  # the pattern from the refinement of the source variable instead of its
+  # type. This is exact because the type of the variable has already been
+  # computed from the pattern built with the previous type of the source,
+  # and pattern constructors distribute over intersections:
+  #
+  #     var and pattern(old and refinement) = var and pattern(refinement)
+  #
+  # For the same reason, if the variable itself is part of the pattern,
+  # as in `%{key: value} = var`, we can consider it as term(), since
+  # `var and (pattern and var)` is the same as `var and pattern`.
+  # Keeping the pattern small also keeps the refinement we propagate
+  # to the next variables small.
+  #
+  # Guards in the pattern are computed from the types in the context,
+  # as before, so they are not affected. However, this does not hold
+  # for projections (non-empty paths), so they use the whole types.
+  defp of_changed_overrides([], version, _source_version, nil),
+    do: %{version => term()}
+
+  defp of_changed_overrides([], version, source_version, refinement),
+    do: %{version => term(), source_version => refinement}
+
+  defp of_changed_overrides(_path, _version, _source_version, _refinement),
+    do: %{}
 
   @doc """
   Handles patterns and guards at once.
@@ -334,7 +389,7 @@ defmodule Module.Types.Pattern do
            of_pattern_intersect(args, 0, [], pattern_info, tag, stack, context),
          {:ok, changed, context} <-
            of_pattern_refine(types, pattern_info, tag, stack, context) do
-      context = of_changed(Map.keys(changed), stack, context)
+      context = of_changed(Map.to_list(changed), stack, context)
       versions = for {version, false, _node} <- pattern_info, do: version
       {of_pattern_tree(tree, stack, context), versions, context}
     else
@@ -417,7 +472,8 @@ defmodule Module.Types.Pattern do
             throw(badpattern_error(expr, index, tag, stack, context))
         end
 
-      {Map.put(changed, version, true), context}
+      # Changed variables are propagated with their whole types
+      {Map.put(changed, version, nil), context}
     end)
   catch
     context -> {:error, error_vars(pattern_info, context)}
@@ -531,10 +587,12 @@ defmodule Module.Types.Pattern do
   end
 
   # Receives the pattern tree and the context and returns a concrete type.
-  defp of_pattern_tree(descr, _stack, _context) when is_descr(descr),
+  defp of_pattern_tree(tree, stack, context, overrides \\ %{})
+
+  defp of_pattern_tree(descr, _stack, _context, _overrides) when is_descr(descr),
     do: descr
 
-  defp of_pattern_tree({:guard, name, polarity, guard, expr}, stack, context) do
+  defp of_pattern_tree({:guard, name, polarity, guard, expr}, stack, context, _overrides) do
     {type, _context} = of_guard(guard, term(), expr, stack, context)
 
     # This logic mirrors the code in `Apply.compare`
@@ -550,51 +608,57 @@ defmodule Module.Types.Pattern do
     end
   end
 
-  defp of_pattern_tree({:tuple, entries}, stack, context) do
-    tuple(Enum.map(entries, &of_pattern_tree(&1, stack, context)))
+  defp of_pattern_tree({:tuple, entries}, stack, context, overrides) do
+    tuple(Enum.map(entries, &of_pattern_tree(&1, stack, context, overrides)))
   end
 
-  defp of_pattern_tree({:open_map, static, dynamic}, stack, context) do
+  defp of_pattern_tree({:open_map, static, dynamic}, stack, context, overrides) do
     dynamic =
       Enum.map(dynamic, fn {key, value} ->
-        {key, {of_pattern_tree(value, stack, context), false}}
+        {key, {of_pattern_tree(value, stack, context, overrides), false}}
       end)
 
     open_map(static ++ dynamic)
   end
 
-  defp of_pattern_tree({:closed_map, static, dynamic}, stack, context) do
+  defp of_pattern_tree({:closed_map, static, dynamic}, stack, context, overrides) do
     dynamic =
       Enum.map(dynamic, fn {key, value} ->
-        {key, {of_pattern_tree(value, stack, context), false}}
+        {key, {of_pattern_tree(value, stack, context, overrides), false}}
       end)
 
     closed_map(static ++ dynamic)
   end
 
-  defp of_pattern_tree({:non_empty_list, [head | tail], suffix}, stack, context) do
+  defp of_pattern_tree({:non_empty_list, [head | tail], suffix}, stack, context, overrides) do
     tail
     |> Enum.reduce(
-      of_pattern_tree(head, stack, context),
-      &opt_union(of_pattern_tree(&1, stack, context), &2)
+      of_pattern_tree(head, stack, context, overrides),
+      &opt_union(of_pattern_tree(&1, stack, context, overrides), &2)
     )
-    |> non_empty_list(of_pattern_tree(suffix, stack, context))
+    |> non_empty_list(of_pattern_tree(suffix, stack, context, overrides))
   end
 
-  defp of_pattern_tree({:intersection, entries}, stack, context) do
+  defp of_pattern_tree({:intersection, entries}, stack, context, overrides) do
     entries
-    |> Enum.map(&of_pattern_tree(&1, stack, context))
+    |> Enum.map(&of_pattern_tree(&1, stack, context, overrides))
     |> Enum.reduce(&opt_intersection/2)
   end
 
-  defp of_pattern_tree({:var, version}, _stack, context) do
-    case context do
-      %{vars: %{^version => %{type: type}}} -> type
-      _ -> term()
+  defp of_pattern_tree({:var, version}, _stack, context, overrides) do
+    case overrides do
+      %{^version => type} ->
+        type
+
+      %{} ->
+        case context do
+          %{vars: %{^version => %{type: type}}} -> type
+          _ -> term()
+        end
     end
   end
 
-  defp of_pattern_tree(:key, _stack, _context) do
+  defp of_pattern_tree(:key, _stack, _context, _overrides) do
     term()
   end
 
@@ -1059,12 +1123,12 @@ defmodule Module.Types.Pattern do
   @atom_false atom([false])
 
   defp of_guards([], changed, _vars, _tag, stack, context) do
-    context = of_changed(Map.keys(changed), stack, context)
+    context = of_changed(Map.to_list(changed), stack, context)
     {true, false, context}
   end
 
   defp of_guards([true], changed, _vars, _tag, stack, context) do
-    context = of_changed(Map.keys(changed), stack, context)
+    context = of_changed(Map.to_list(changed), stack, context)
     {true, false, context}
   end
 
@@ -1081,7 +1145,7 @@ defmodule Module.Types.Pattern do
 
     {precise?, errored?, context} = of_guards(guards, tag, stack, context)
     {%{vars: vars, changed: changed}, context} = pop_pattern_info(context)
-    context = of_changed(Map.keys(changed), stack, context)
+    context = of_changed(Map.to_list(changed), stack, context)
     {is_map(vars) and precise?, errored?, context}
   end
 
@@ -1251,7 +1315,8 @@ defmodule Module.Types.Pattern do
           is_map(vars) and not is_map_key(vars, version) and
             not list_subpattern?(version, context) and vars
 
-        changed = Map.put(changed, version, [])
+        # Changed variables are propagated with their whole types
+        changed = Map.put(changed, version, nil)
         pattern_info = %{pattern_info | vars: vars, changed: changed}
         context = %{context | pattern_info: pattern_info}
 
