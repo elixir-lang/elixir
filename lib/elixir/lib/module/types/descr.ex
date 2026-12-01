@@ -3717,15 +3717,24 @@ defmodule Module.Types.Descr do
         :empty
 
       negative ->
+        # Negatives can only remove values from the field, so if adding
+        # the whole field does not change acc, there is nothing to remove
+        full_acc = field_opt_union(field, acc, %{})
+
         acc =
-          if map_pair_projection_keeps_full_fst?(negative, bdd) do
-            field_opt_union(field, acc, %{})
-          else
-            :lists.foldl(
-              fn {field, _}, acc -> field_opt_union(field, acc, %{}) end,
-              acc,
-              map_remove_negative(negative, field, bdd)
-            )
+          cond do
+            full_acc == acc ->
+              acc
+
+            map_pair_projection_keeps_full_fst?(negative, bdd) ->
+              full_acc
+
+            true ->
+              :lists.foldl(
+                fn {field, _}, acc -> field_opt_union(field, acc, %{}) end,
+                acc,
+                map_remove_negative(negative, field, bdd)
+              )
           end
 
         {acc, field, bdd, negative}
@@ -6224,20 +6233,28 @@ defmodule Module.Types.Descr do
           acc
 
         {value, bdd} ->
-          negative = tuple_split_negative_pairs(negs, index)
+          # Negatives can only remove values from the element, so if adding
+          # the whole element does not change acc, there is nothing to remove
+          full_descr = opt_union(value, acc_descr)
 
-          value =
+          if full_descr == acc_descr do
+            acc
+          else
+            negative = tuple_split_negative_pairs(negs, index)
+
             if tuple_pair_projection_keeps_full_fst?(negative, bdd) do
-              value
+              {full_descr, acc_optional?}
             else
-              :lists.foldl(
-                fn {field, _}, acc -> opt_union(field, acc) end,
-                none(),
-                tuple_project_negative_pairs(negative, value, bdd)
-              )
-            end
+              descr =
+                :lists.foldl(
+                  fn {field, _}, acc -> opt_union(field, acc) end,
+                  acc_descr,
+                  tuple_project_negative_pairs(negative, value, bdd)
+                )
 
-          {opt_union(value, acc_descr), acc_optional?}
+              {descr, acc_optional?}
+            end
+          end
       end
 
     tuple_bdd_fetch_lines(lines, index, acc)
