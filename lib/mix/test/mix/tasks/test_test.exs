@@ -495,12 +495,15 @@ defmodule Mix.Tasks.TestTest do
     test "runs after_suite with partitions with no tests" do
       in_fixture("test_stale", fn ->
         File.write!("test/test_helper.exs", """
-        ExUnit.after_suite(fn _stats -> IO.puts("AFTER SUITE") end)
+        ExUnit.after_suite(fn _stats ->
+          IO.puts("AFTER SUITE \#{inspect(ExUnit.configuration()[:partition])}")
+        end)
+
         ExUnit.start()
         """)
 
         assert mix(["test", "--partitions", "3"], [{"MIX_TEST_PARTITION", "3"}]) =~ """
-               AFTER SUITE
+               AFTER SUITE {3, 3}
                There are no tests to run
                """
       end)
