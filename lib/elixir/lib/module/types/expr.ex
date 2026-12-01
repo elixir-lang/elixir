@@ -1153,7 +1153,8 @@ defmodule Module.Types.Expr do
 
       vars =
         Enum.reduce(candidate_vars, vars, fn {version, data}, vars ->
-          Map.put(vars, version, %{data | type: dynamic()})
+          # The variables are widened without updating their dependencies
+          Map.put(vars, version, Map.put(%{data | type: dynamic()}, :stale, true))
         end)
 
       branch_context = %{context | vars: vars, conditional_vars: {candidate_vars, %{}}}

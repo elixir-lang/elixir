@@ -71,7 +71,7 @@ defmodule Module.Types.Pattern do
   Since `old_type and refinement` is the new type of the variable and
   dependencies were already computed from `old_type`, the refinement
   is enough to refine the patterns built from the variable, which keeps
-  the refined types smaller. See `of_changed_overrides/4`.
+  the refined types smaller. See `of_changed_overrides/5`.
   """
   def of_changed([], _stack, context) do
     context
@@ -80,7 +80,8 @@ defmodule Module.Types.Pattern do
   def of_changed([_ | _] = refinements, stack, %{vars: vars} = context) do
     {changed, seen} =
       Enum.reduce(refinements, {%{}, []}, fn {version, refinement}, changed_seen ->
-        %{^version => %{deps: deps}} = vars
+        %{^version => %{deps: deps} = data} = vars
+        refinement = if is_map_key(data, :stale), do: nil, else: refinement
 
         # An optimized version for of_changed_seen for the first pass
         deps
@@ -93,7 +94,22 @@ defmodule Module.Types.Pattern do
         end)
       end)
 
+    context = unstale_vars(refinements, context)
     of_changed_deps(changed, Map.from_keys(seen, true), stack, context)
+  end
+
+  # The dependencies of the given variables are about to be computed from
+  # their types, so they are no longer stale
+  defp unstale_vars(refinements, context) do
+    Enum.reduce(refinements, context, fn {version, _}, context ->
+      case context.vars do
+        %{^version => %{stale: true}} ->
+          update_in(context.vars[version], &Map.delete(&1, :stale))
+
+        %{} ->
+          context
+      end
+    end)
   end
 
   defp of_changed_seen(deps, version, refinement, source_version, changed_seen) do
@@ -135,6 +151,13 @@ defmodule Module.Types.Pattern do
           {deps, refinement, context} =
             of_changed_var(version, source_version, source_refinement, stack, context)
 
+          # Stale variables propagate their whole types
+          {refinement, context} =
+            case context.vars do
+              %{^version => %{stale: true}} -> {nil, unstale_vars([{version, nil}], context)}
+              %{} -> {refinement, context}
+            end
+
           {of_changed_seen(deps, version, refinement, source_version, changed_seen), context}
       end)
 
@@ -145,11 +168,17 @@ defmodule Module.Types.Pattern do
     case context.vars do
       %{^version => %{type: old_type, deps: deps, paths: paths} = data}
       when not is_map_key(data, :errored) ->
+        # Stale variables, such as widened ones, may not be a subtype of the
+        # patterns built from the source, so we use the whole source type
+        source_refinement = if is_map_key(data, :stale), do: nil, else: source_refinement
+
         try do
           {deps, refinements, context} =
             Enum.reduce(paths, {%{}, [], context}, fn
               %{var: var, expr: expr, root: root, path: path}, {new_deps, refinements, context} ->
-                overrides = of_changed_overrides(path, version, source_version, source_refinement)
+                overrides =
+                  of_changed_overrides(root, path, version, source_version, source_refinement)
+
                 actual = of_pattern_tree(root, stack, context, overrides)
 
                 case of_pattern_var(path, actual, context) do
@@ -208,16 +237,45 @@ defmodule Module.Types.Pattern do
   # to the next variables small.
   #
   # Guards in the pattern are computed from the types in the context,
-  # as before, so they are not affected. However, this does not hold
-  # for projections (non-empty paths), so they use the whole types.
-  defp of_changed_overrides([], version, _source_version, nil),
+  # as before, so they are not affected.
+  #
+  # Projections (non-empty paths) do not distribute over intersections,
+  # except when the refinement only constrains the projected path, as in
+  # refining `var` by `%{..., key: type}` when the path is `[key: :key]`.
+  # In such cases, `project(old and refinement) = project(old) and
+  # project(refinement)`, and the variable already is a subtype of
+  # `project(old)`. Otherwise, projections use the whole types.
+  defp of_changed_overrides(_root, [], version, _source_version, nil),
     do: %{version => term()}
 
-  defp of_changed_overrides([], version, source_version, refinement),
+  defp of_changed_overrides(_root, [], version, source_version, refinement),
     do: %{version => term(), source_version => refinement}
 
-  defp of_changed_overrides(_path, _version, _source_version, _refinement),
+  defp of_changed_overrides({:var, source_version}, path, _version, source_version, refinement)
+       when refinement != nil do
+    if of_changed_only_path?(path, refinement),
+      do: %{source_version => refinement},
+      else: %{}
+  end
+
+  defp of_changed_overrides(_root, _path, _version, _source_version, _refinement),
     do: %{}
+
+  defp of_changed_only_path?([], _type), do: true
+
+  # The type only constrains the key if it is the open map `%{..., key: value}`,
+  # which we check by building said map from the value at key.
+  defp of_changed_only_path?([{:key, key} | path], type) do
+    case map_fetch_key(type, key) do
+      {false, value} ->
+        open_map([{key, {value, false}}]) == type and of_changed_only_path?(path, value)
+
+      _ ->
+        false
+    end
+  end
+
+  defp of_changed_only_path?(_path, _type), do: false
 
   @doc """
   Handles patterns and guards at once.
@@ -692,7 +750,10 @@ defmodule Module.Types.Pattern do
 
   def of_match_var({:^, _meta, [{_, meta, _}]}, expected, expr, stack, context) do
     version = Keyword.fetch!(meta, :version)
-    {type, _refined?, context} = Of.refine_body_var(version, expected, expr, stack, context)
+    {type, refined?, context} = Of.refine_body_var(version, expected, expr, stack, context)
+
+    # Pinned variables are refined without propagating to their dependencies
+    context = if refined?, do: Of.stale_var(version, context), else: context
     {type, context}
   end
 
