@@ -177,6 +177,16 @@ defmodule Module.Types.Of do
   end
 
   @doc """
+  Returns the type a body refinement intersected the variable with.
+
+  Body refinements of gradual variables keep their static part as is
+  and intersect their dynamic part with the upper bound of the given
+  type (see `compatible_intersection/2`), which is what we return.
+  """
+  def body_refinement(new_type, type),
+    do: opt_union(dynamic(upper_bound(type)), lower_bound(new_type))
+
+  @doc """
   Refines the type of a variable.
 
   Since this happens in a head, we use intersection
@@ -291,12 +301,13 @@ defmodule Module.Types.Of do
           context
 
         type ->
-          {_type, refined?, context} = refine_body_var(version, type, expr, stack, context)
+          {new_type, refined?, context} = refine_body_var(version, type, expr, stack, context)
 
           # Propagate the refinement to variables bound by the same pattern
           if refined? and context.vars[version].deps != %{} and
                stack.reverse_arrow in [nil, :cache] do
-            Module.Types.Pattern.of_changed([version], stack, context)
+            refinement = body_refinement(new_type, type)
+            Module.Types.Pattern.of_changed([{version, refinement}], stack, context)
           else
             context
           end

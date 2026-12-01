@@ -133,15 +133,19 @@ defmodule Module.Types.PatternTest do
              """
 
       assert typeerror!([a = b, a = :foo, b = :bar], {a, b}) == ~l"""
-             the following pattern will never match:
+             incompatible types assigned to "a":
 
-                 a = b
+                 dynamic(:foo) !~ dynamic(:bar)
 
-             where "b" was given the type:
+             where "a" was given the types:
+
+                 # type: dynamic(:foo)
+                 # from: types_test.ex:LINE
+                 a = :foo
 
                  # type: dynamic(:bar)
                  # from: types_test.ex:LINE
-                 b = :bar
+                 a = b
              """
 
       assert typeerror!([{x, _} = {y, _}, x = :foo, y = :bar], {x, y}) == ~l"""
