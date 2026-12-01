@@ -7330,6 +7330,53 @@ defmodule Module.Types.Descr do
 
   defp bdd_open_leaf_intersection(bdd, leaf, _subtype?), do: bdd_intersection(bdd, leaf)
 
+  # Intersects a BDD with a closed leaf (or any list leaf) by pushing the
+  # leaf down the BDD and intersecting it eagerly with the literals it meets.
+  # Unlike open leaves, closed leaves are often disjoint from most literals
+  # (for example, a struct against open maps requiring keys the struct does
+  # not have), so the eager intersection prunes those branches instead of
+  # carrying all literals around in later operations.
+  #
+  # Take B = {a, C, U, D} = (a and C) or U or (not a and D), then:
+  #
+  #     B and leaf = (a and leaf and C) or (U and leaf) or ((D and leaf) and not a)
+  #
+  # When C = :bdd_top, (a and leaf and C) is (a and leaf), which
+  # `intersection` computes eagerly. When C = :bdd_bot, it is empty.
+  # Otherwise, we fall back to bdd_intersection/2.
+  #
+  # `intersection` is the optimized intersection of the given kind, so it
+  # checks for recursive types when intersecting leaves. Since eager
+  # intersections compute new literals, which are not shared with other
+  # types (see bdd_open_leaf_intersection/3), we fall back to
+  # bdd_intersection/2 whenever the leaf is the literal itself.
+  defp bdd_closed_leaf_intersection(bdd_leaf(_, _) = lit, leaf, intersection),
+    do: intersection.(lit, leaf)
+
+  defp bdd_closed_leaf_intersection({_, leaf, _, _, _} = bdd, leaf, _intersection),
+    do: bdd_intersection(bdd, leaf)
+
+  defp bdd_closed_leaf_intersection({_, a, c, u, d}, leaf, intersection)
+       when c in [:bdd_top, :bdd_bot] do
+    result = bdd_closed_leaf_intersection(u, leaf, intersection)
+
+    result =
+      if c == :bdd_top,
+        do: bdd_union(intersection.(a, leaf), result),
+        else: result
+
+    if d == :bdd_bot do
+      result
+    else
+      d
+      |> bdd_closed_leaf_intersection(leaf, intersection)
+      |> bdd_difference(a)
+      |> bdd_union(result)
+    end
+  end
+
+  defp bdd_closed_leaf_intersection(bdd, leaf, _intersection), do: bdd_intersection(bdd, leaf)
+
   # {lit, c, u, d} = (lit and c) or u or (not lit and d),
   # so its negation is ((lit and not c) or (not lit and not d)) and not u.
   def bdd_negation(:bdd_top), do: :bdd_bot
@@ -7588,6 +7635,12 @@ defmodule Module.Types.Descr do
       {:ok, seen} -> opt_list_leaf_intersection(bdd1, bdd2, seen)
     end
   end
+
+  defp opt_list_intersection(bdd_leaf(_, _) = leaf, {_, _, _, _, _} = bdd, seen),
+    do: bdd_closed_leaf_intersection(bdd, leaf, &opt_list_intersection(&1, &2, seen))
+
+  defp opt_list_intersection({_, _, _, _, _} = bdd, bdd_leaf(_, _) = leaf, seen),
+    do: bdd_closed_leaf_intersection(bdd, leaf, &opt_list_intersection(&1, &2, seen))
 
   defp opt_list_intersection(bdd1, bdd2, _seen), do: list_intersection(bdd1, bdd2)
 
@@ -7851,6 +7904,14 @@ defmodule Module.Types.Descr do
 
   defp opt_map_intersection({_, _, _, _, _} = bdd, bdd_leaf(:open, _) = leaf, _seen),
     do: bdd_open_leaf_intersection(bdd, leaf, &map_closed_subtype_of_open?/2)
+
+  # Closed maps, such as structs, are pushed down the BDD and intersected
+  # eagerly, which discards the literals they are disjoint with.
+  defp opt_map_intersection(bdd_leaf(:closed, _) = leaf, {_, _, _, _, _} = bdd, seen),
+    do: bdd_closed_leaf_intersection(bdd, leaf, &opt_map_intersection(&1, &2, seen))
+
+  defp opt_map_intersection({_, _, _, _, _} = bdd, bdd_leaf(:closed, _) = leaf, seen),
+    do: bdd_closed_leaf_intersection(bdd, leaf, &opt_map_intersection(&1, &2, seen))
 
   defp opt_map_intersection(bdd1, bdd2, _seen), do: map_intersection(bdd1, bdd2)
 
@@ -8267,6 +8328,12 @@ defmodule Module.Types.Descr do
 
   defp opt_tuple_intersection({_, _, _, _, _} = bdd, bdd_leaf(:open, _) = leaf, _seen),
     do: bdd_open_leaf_intersection(bdd, leaf, &tuple_closed_subtype_of_open?/2)
+
+  defp opt_tuple_intersection(bdd_leaf(:closed, _) = leaf, {_, _, _, _, _} = bdd, seen),
+    do: bdd_closed_leaf_intersection(bdd, leaf, &opt_tuple_intersection(&1, &2, seen))
+
+  defp opt_tuple_intersection({_, _, _, _, _} = bdd, bdd_leaf(:closed, _) = leaf, seen),
+    do: bdd_closed_leaf_intersection(bdd, leaf, &opt_tuple_intersection(&1, &2, seen))
 
   defp opt_tuple_intersection(bdd1, bdd2, _seen), do: tuple_intersection(bdd1, bdd2)
 
