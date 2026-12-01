@@ -3755,7 +3755,18 @@ defmodule Module.Types.Descr do
   # remaining maps, the full key-value side survives; dually, if at least one
   # key-value sample avoids all negative key values, the full map-shape side
   # survives. If neither shortcut applies, we fall back to the regular split.
-  defp map_pair_projection_keeps_full_fst?(negative, bdd) do
+  #
+  # As the lines are not empty, if every negative remaining map requires a key
+  # the remaining map may not have, the remaining map without those keys avoids
+  # them all, so we can skip computing the union of the negatives.
+  defp map_pair_projection_keeps_full_fst?(negative, bdd_leaf(_, fields) = bdd) do
+    :lists.all(
+      fn {_neg_value, bdd_leaf(_, neg_fields)} -> map_line_avoids_neg?(fields, neg_fields) end,
+      negative
+    ) or map_pair_projection_keeps_full_fst_union?(negative, bdd)
+  end
+
+  defp map_pair_projection_keeps_full_fst_union?(negative, bdd) do
     neg_bdd =
       :lists.foldl(
         fn {_neg_value, neg_bdd}, acc -> map_union(neg_bdd, acc) end,
