@@ -5117,8 +5117,36 @@ defmodule Module.Types.Descr do
       fn {_key, {type, optional?}} -> not optional? and empty_seen?(type, seen) end,
       fields_to_list(fields)
     ) or
-      map_line_negs_empty?(tag, fields, negs, seen)
+      (not map_line_avoids_negs?(fields, negs) and
+         map_line_negs_empty?(tag, fields, negs, seen))
   end
+
+  # If every negative requires a key that the positive may not have,
+  # the positive without all of those keys is not in any negative,
+  # so the line is not empty. This avoids splitting the line on each
+  # negative, which is common when subtracting previous clauses.
+  defp map_line_avoids_negs?(_fields, []), do: false
+
+  defp map_line_avoids_negs?(fields, negs) do
+    :lists.all(
+      fn bdd_leaf(_neg_tag, neg_fields) -> map_line_avoids_neg?(fields, neg_fields) end,
+      negs
+    )
+  end
+
+  # Walks the sorted fields of the positive and of the negative at once,
+  # looking for a key required by the negative which the positive may lack.
+  defp map_line_avoids_neg?([{k1, _} | t1], [{k2, _} | _] = l2) when k1 < k2,
+    do: map_line_avoids_neg?(t1, l2)
+
+  defp map_line_avoids_neg?([{k, {_, optional?}} | t1], [{k, {_, neg_optional?}} | t2]),
+    do: (optional? and not neg_optional?) or map_line_avoids_neg?(t1, t2)
+
+  # The key is only in the negative, so the positive may lack it
+  defp map_line_avoids_neg?(l1, [{_, {_, neg_optional?}} | t2]),
+    do: not neg_optional? or map_line_avoids_neg?(l1, t2)
+
+  defp map_line_avoids_neg?(_l1, []), do: false
 
   # These positives get checked once when calling map_line_empty?, and then every time
   # an intersection or difference is computed, its emptiness is checked again.
