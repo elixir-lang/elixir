@@ -707,10 +707,13 @@ defmodule Mix.Tasks.Test do
         do: Enum.uniq(load_files ++ directly_included_test_files),
         else: load_files
 
-    matched_test_files =
+    {matched_test_files, partition} =
       load_files
       |> filter_to_allowed_files(allowed_files)
       |> filter_by_partition(shell, partitions)
+
+    ex_unit_opts =
+      if partition, do: Keyword.put(ex_unit_opts, :partition, partition), else: ex_unit_opts
 
     warn_files != [] && warn_misnamed_test_files(warn_files)
 
@@ -1070,22 +1073,23 @@ defmodule Mix.Tasks.Test do
   end
 
   defp filter_by_partition(files, _shell, total) when total in [nil, 1],
-    do: files
+    do: {files, nil}
 
   defp filter_by_partition(files, shell, total) when total > 1 do
     partition = System.get_env("MIX_TEST_PARTITION")
 
     case partition && Integer.parse(partition) do
       {partition, ""} when partition in 1..total//1 ->
-        partition = partition - 1
-
         # We sort the files because Path.wildcard does not guarantee
         # ordering, so different OSes could return a different order,
         # meaning run across OSes on different partitions could run
         # duplicate files.
-        for {file, index} <- Enum.with_index(Enum.sort(files)),
-            rem(index, total) == partition,
-            do: file
+        files =
+          for {file, index} <- Enum.with_index(Enum.sort(files)),
+              rem(index, total) == partition - 1,
+              do: file
+
+        {files, {partition, total}}
 
       _ ->
         raise_with_shell(
