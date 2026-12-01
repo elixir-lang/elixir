@@ -1318,6 +1318,155 @@ defmodule Module.Types.IntegrationTest do
 
       assert_warnings(files, ["incompatible types given to foo/1"])
     end
+
+    test "refining structs with the domain of functions with many clauses" do
+      files = %{
+        "boards.ex" => """
+        defmodule Org do
+          defstruct [:id, :state, :edition]
+        end
+
+        defmodule Team do
+          defstruct [:id, :org_id, :org]
+        end
+
+        defmodule Project do
+          defstruct [:id, :org_id, :org, :team_id, :team]
+        end
+
+        defmodule Board do
+          defstruct [:id, :project_id, :project, :card_id, :card, :private, :owner_id]
+        end
+
+        defmodule Card do
+          defstruct [:id, :org_id, :org, :project_id, :project]
+        end
+
+        defmodule Value do
+          defstruct [:id, :card_id, :rule]
+        end
+
+        defmodule Rule do
+          defstruct [:id, :org_id, :project_id]
+        end
+
+        defmodule RuleGroup do
+          defstruct [:id, :org_id, :project_id]
+        end
+
+        defmodule Share do
+          defstruct [:id, :board_id, :board]
+        end
+
+        defmodule Resolver do
+          def org_id(%Org{id: id}) when is_binary(id), do: id
+          def org_id(%{org_id: id}) when is_binary(id), do: id
+          def org_id(%{org: %{id: id}}) when is_binary(id), do: id
+          def org_id(%{team: %{org_id: id}}) when is_binary(id), do: id
+          def org_id(%{project: %{org_id: id}}) when is_binary(id), do: id
+          def org_id(%{card: %{org_id: id}}) when is_binary(id), do: id
+          def org_id(%{share_id: id}) when is_binary(id), do: lookup(:share, id)
+
+          defp lookup(key, id), do: Process.get({key, id})
+        end
+
+        defmodule Scope do
+          def org_scope?(subject), do: state(subject) in [nil, :moved, :org]
+
+          defp state(subject) do
+            case subject do
+              %Org{} = org ->
+                org.state
+
+              %Card{} = card ->
+                case card do
+                  %{org: %Org{} = org} -> state(org)
+                  %{project: %Project{} = project} -> state(project)
+                  %{org_id: id} when is_binary(id) -> lookup(:org, id)
+                  %{project_id: id} when is_binary(id) -> lookup(:project, id)
+                  %{id: id} -> lookup(:card, id)
+                end
+
+              %Value{} = value ->
+                case value do
+                  %{rule: %{} = rule} -> state(rule)
+                  %{card_id: id} -> lookup(:card, id)
+                end
+
+              %Board{} = board ->
+                case board do
+                  %{project: %Project{} = project} -> state(project)
+                  %{card: %Card{} = card} -> state(card)
+                  %{project_id: id} when is_binary(id) -> lookup(:project, id)
+                end
+
+              %Project{} = project ->
+                case project do
+                  %{org: %Org{} = org} -> state(org)
+                  %{org_id: id} when is_binary(id) -> lookup(:org, id)
+                  %{id: id} when is_binary(id) -> lookup(:project, id)
+                end
+
+              %struct{} when struct in [Rule, RuleGroup] ->
+                if subject.org_id,
+                  do: lookup(:org, subject.org_id),
+                  else: lookup(:project, subject.project_id)
+
+              %Share{} = share ->
+                case share do
+                  %{board: %Board{} = board} -> state(board)
+                  %{board_id: id} when is_binary(id) -> lookup(:board, id)
+                end
+
+              %Team{} = team ->
+                case team do
+                  %{org: %Org{} = org} -> state(org)
+                  %{org_id: id} when is_binary(id) -> lookup(:org, id)
+                end
+
+              org_id when is_binary(org_id) ->
+                lookup(:org, org_id)
+
+              state when state in [:project, :moving, :moved, :undoing, :failed, :settling, :org] ->
+                state
+            end
+          end
+
+          defp lookup(key, id), do: Process.get({key, id})
+        end
+
+        defmodule Boards do
+          def get(board_id) do
+            with {:ok, board} <- Process.get({:board, board_id}),
+                 org_id = board.project.org_id,
+                 :ok <- Process.get({:check, board.project, org_id}) do
+              {:ok, board}
+            end
+          end
+
+          def copy(board_id, private, person) do
+            with {:ok, %{project: project} = board} <- get(board_id),
+                 private? = if(private == nil, do: board.private, else: private),
+                 :ok <- authorize(person, board.project, private?) do
+              scoped? = Scope.org_scope?(board.project)
+              rules = Process.get({:rules, project.org_id, project.id})
+              {board, rules, scoped?}
+            end
+          end
+
+          defp authorize(person, project, private?) do
+            if member = Process.get({:member, Resolver.org_id(project), person.id}) do
+              if private? or member.admin, do: :ok, else: {:error, :forbidden}
+            else
+              {:error, :forbidden}
+            end
+          end
+        end
+        """
+      }
+
+      assert_no_warnings(files)
+    end
   end
 
   describe "undefined warnings" do
