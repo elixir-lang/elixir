@@ -564,8 +564,8 @@ defmodule Module.ParallelChecker do
 
   def init(options) do
     table = :ets.new(__MODULE__, [:set, :public, {:read_concurrency, true}])
-    :proc_lib.init_ack({:ok, {self(), table}})
-
+    # Mark the modules to infer from before replying, so that
+    # fetch_export/5 does not find them missing.
     case :elixir_config.get(:infer_signatures) do
       false ->
         false
@@ -584,6 +584,8 @@ defmodule Module.ParallelChecker do
           end
         end
     end
+
+    :proc_lib.init_ack({:ok, {self(), table}})
 
     schedulers =
       Keyword.get_lazy(options, :max_concurrency, fn ->
