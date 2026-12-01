@@ -3646,6 +3646,46 @@ defmodule Module.Types.Descr do
     map_bdd_to_dnf(acc, pos, [lit | negs], d, seen)
   end
 
+  # Checks if the intersection of two map BDDs is empty without computing it.
+  defp map_bdd_disjoint?(:bdd_bot, _bdd2, _seen), do: true
+  defp map_bdd_disjoint?(_bdd1, :bdd_bot, _seen), do: true
+  defp map_bdd_disjoint?(bdd_leaf(:open, []), bdd2, seen), do: map_empty?(bdd2, seen)
+  defp map_bdd_disjoint?(bdd1, bdd_leaf(:open, []), seen), do: map_empty?(bdd1, seen)
+  defp map_bdd_disjoint?(bdd, bdd, seen), do: map_empty?(bdd, seen)
+
+  defp map_bdd_disjoint?(bdd1, bdd2, seen) do
+    key = [:map_disjoint, bdd1 | bdd2]
+
+    if :erlang.is_map_key(key, seen) do
+      true
+    else
+      map_bdd_pair_empty?({:open, []}, [], bdd1, bdd2, Map.put(seen, key, true))
+    end
+  end
+
+  # Walks the lines of bdd1, accumulating positives and negatives,
+  # and then continues walking the lines of bdd2 with map_bdd_empty?/4.
+  defp map_bdd_pair_empty?(_pos, _negs, :bdd_bot, _bdd2, _seen), do: true
+
+  defp map_bdd_pair_empty?(pos, negs, :bdd_top, bdd2, seen),
+    do: map_bdd_empty?(pos, negs, bdd2, seen)
+
+  defp map_bdd_pair_empty?(pos, negs, bdd_leaf(_, _) = lit, bdd2, seen) do
+    case map_line_intersection(pos, lit, seen) do
+      :empty -> true
+      pos -> map_bdd_empty?(pos, negs, bdd2, seen)
+    end
+  end
+
+  defp map_bdd_pair_empty?(pos, negs, {_, lit, c, u, d}, bdd2, seen) do
+    map_bdd_pair_empty?(pos, [lit | negs], d, bdd2, seen) and
+      case map_line_intersection(pos, lit, seen) do
+        :empty -> true
+        pos -> map_bdd_pair_empty?(pos, negs, c, bdd2, seen)
+      end and
+      map_bdd_pair_empty?(pos, negs, u, bdd2, seen)
+  end
+
   # Same as map_bdd_to_dnf/5 but checks if all lines are empty,
   # stopping as soon as it finds a non-empty one.
   defp map_bdd_empty?(_pos, _negs, :bdd_bot, _seen), do: true
@@ -7466,6 +7506,20 @@ defmodule Module.Types.Descr do
       iterator_non_disjoint_intersection?(:maps.next(:maps.iterator(right)), left, seen)
     else
       iterator_non_disjoint_intersection?(:maps.next(:maps.iterator(left)), right, seen)
+    end
+  end
+
+  # Maps are checked lazily: instead of computing the intersection
+  # of both BDDs and then checking it for emptiness, we walk the lines
+  # of both BDDs at once, stopping as soon as a non-empty line is found.
+  defp iterator_non_disjoint_intersection?({:map, v1, iterator}, map, seen) do
+    case map do
+      %{map: v2} ->
+        not map_bdd_disjoint?(v1, v2, seen) or
+          iterator_non_disjoint_intersection?(:maps.next(iterator), map, seen)
+
+      %{} ->
+        iterator_non_disjoint_intersection?(:maps.next(iterator), map, seen)
     end
   end
 
