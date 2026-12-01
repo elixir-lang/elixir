@@ -456,6 +456,13 @@ defmodule Mix.Tasks.Test do
   and test scripts. For example, it can be used to setup a different database instance
   per partition in `config/test.exs`.
 
+  When partitioning is enabled, `mix test` also sets the `:partition` option in
+  the ExUnit configuration to `{partition, partitions}`, where `partition` is the
+  value of `MIX_TEST_PARTITION` (from `1` to `partitions`), such as `{2, 4}`. It
+  is available via `ExUnit.configuration/0` and in the options given to each
+  formatter, for example to write one report per partition and merge them later.
+  When partitioning is not enabled, it is `nil`. ExUnit itself does not use it.
+
   If partitioning is enabled and `--cover` is used, no cover reports are generated,
   as they only contain a subset of the coverage data. Instead, the coverage data
   is exported to files such as `cover/MIX_TEST_PARTITION.coverdata`. Once you have
@@ -707,10 +714,12 @@ defmodule Mix.Tasks.Test do
         do: Enum.uniq(load_files ++ directly_included_test_files),
         else: load_files
 
-    matched_test_files =
+    {matched_test_files, partition} =
       load_files
       |> filter_to_allowed_files(allowed_files)
       |> filter_by_partition(shell, partitions)
+
+    ex_unit_opts = Keyword.put(ex_unit_opts, :partition, partition)
 
     warn_files != [] && warn_misnamed_test_files(warn_files)
 
@@ -1070,22 +1079,23 @@ defmodule Mix.Tasks.Test do
   end
 
   defp filter_by_partition(files, _shell, total) when total in [nil, 1],
-    do: files
+    do: {files, nil}
 
   defp filter_by_partition(files, shell, total) when total > 1 do
     partition = System.get_env("MIX_TEST_PARTITION")
 
     case partition && Integer.parse(partition) do
       {partition, ""} when partition in 1..total//1 ->
-        partition = partition - 1
-
         # We sort the files because Path.wildcard does not guarantee
         # ordering, so different OSes could return a different order,
         # meaning run across OSes on different partitions could run
         # duplicate files.
-        for {file, index} <- Enum.with_index(Enum.sort(files)),
-            rem(index, total) == partition,
-            do: file
+        files =
+          for {file, index} <- Enum.with_index(Enum.sort(files)),
+              rem(index, total) == partition - 1,
+              do: file
+
+        {files, {partition, total}}
 
       _ ->
         raise_with_shell(

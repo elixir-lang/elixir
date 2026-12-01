@@ -492,6 +492,26 @@ defmodule Mix.Tasks.TestTest do
       end)
     end
 
+    test "sets the partition in the ExUnit configuration" do
+      in_fixture("test_stale", fn ->
+        File.write!("test/test_helper.exs", """
+        ExUnit.after_suite(fn _stats ->
+          IO.puts("PARTITION: \#{inspect(Keyword.fetch(ExUnit.configuration(), :partition))}")
+        end)
+
+        ExUnit.start()
+        """)
+
+        assert mix(["test", "--partitions", "3"], [{"MIX_TEST_PARTITION", "2"}]) =~
+                 "PARTITION: {:ok, {2, 3}}"
+
+        assert mix(["test", "--partitions", "1"], [{"MIX_TEST_PARTITION", "1"}]) =~
+                 "PARTITION: {:ok, nil}"
+
+        assert mix(["test"]) =~ "PARTITION: {:ok, nil}"
+      end)
+    end
+
     test "runs after_suite with partitions with no tests" do
       in_fixture("test_stale", fn ->
         File.write!("test/test_helper.exs", """
