@@ -1467,6 +1467,225 @@ defmodule Module.Types.IntegrationTest do
 
       assert_no_warnings(files)
     end
+
+    test "propagating refinements to variables bound by patterns with large domains" do
+      files = %{
+        "boards.ex" => ~S"""
+        defmodule Query do
+          defmodule Expr do
+            defstruct [:expr, :op, :params, :file, :line]
+          end
+
+          defstruct [:from, wheres: []]
+
+          def filter(%Query{wheres: wheres} = query, expr), do: %{query | wheres: wheres ++ [expr]}
+          def filter(query, expr), do: filter(%Query{from: query}, expr)
+
+          def not_nil!(nil), do: raise(ArgumentError, "nil")
+          def not_nil!(other), do: other
+        end
+
+        defmodule Org do
+          defstruct [:id, :state, :edition] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Team do
+          defstruct [:id, :org_id, :org] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Project do
+          defstruct [:id, :org_id, :org, :team_id, :team] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Board do
+          defstruct [:id, :project_id, :project, :card_id, :card, :private, :owner_id] ++
+                      Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Card do
+          defstruct [:id, :org_id, :org, :project_id, :project] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Value do
+          defstruct [:id, :card_id, :rule] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Rule do
+          defstruct [:id, :org_id, :project_id] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule RuleGroup do
+          defstruct [:id, :org_id, :project_id] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Share do
+          defstruct [:id, :board_id, :board] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Audit do
+          defstruct [:id] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Exhibit do
+          defstruct [:id] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Note do
+          defstruct [:id] ++ Enum.map(1..30, &:"field#{&1}")
+        end
+
+        defmodule Resolver do
+          def org_id(%Org{id: id}) when is_binary(id), do: id
+          def org_id(%{org_id: id}) when is_binary(id), do: id
+          def org_id(%{org: %{id: id}}) when is_binary(id), do: id
+          def org_id(%{team: %{org_id: id}}) when is_binary(id), do: id
+          def org_id(%{project: %{org_id: id}}) when is_binary(id), do: id
+          def org_id(%{card: %{org_id: id}}) when is_binary(id), do: id
+          def org_id(%{board: %{project_id: id} = board}) when is_binary(id), do: org_id(board)
+          def org_id(%{item: %{} = item}), do: org_id(item)
+
+          for i <- 1..240 do
+            key = :"key#{i}_id"
+            def org_id(%{unquote(key) => id}) when is_binary(id), do: lookup(unquote(key), id)
+          end
+
+          def org_id(%struct{id: id}) do
+            case struct do
+              Team -> lookup(:team, id)
+              Project -> lookup(:project, id)
+              Card -> lookup(:card, id)
+              Audit -> lookup(:audit, id)
+              Exhibit -> lookup(:exhibit, id)
+              Note -> lookup(:note, id)
+              Board -> lookup(:board, id)
+              Share -> lookup(:share, id)
+            end
+          end
+
+          def legacy?(%Org{edition: v}), do: v == 4
+          def legacy?(%{org: %{edition: v}}), do: v == 4
+          def legacy?(%{team: %{org: %{edition: v}}}), do: v == 4
+          def legacy?(%{project: %{team_id: _} = project}), do: legacy?(project)
+          def legacy?(%{card: %{project_id: _} = card}), do: legacy?(card)
+          def legacy?(%{item: %{} = item}), do: legacy?(item)
+          def legacy?(org_id) when is_binary(org_id), do: lookup(:legacy_org, org_id)
+          def legacy?(%{org_id: id}) when is_binary(id), do: lookup(:legacy_org, id)
+          def legacy?(%{team_id: id}) when is_binary(id), do: lookup(:legacy_team, id)
+          def legacy?(%{project_id: id}) when is_binary(id), do: lookup(:legacy_project, id)
+          def legacy?(%Project{id: id}) when is_binary(id), do: lookup(:legacy_project, id)
+          def legacy?(%{card_id: id} = resource) when is_binary(id), do: resource |> org_id() |> legacy?()
+          def legacy?(_resource), do: false
+
+          defp lookup(key, id), do: Process.get({key, id})
+        end
+
+        defmodule Scope do
+          def org_scope?(subject), do: state(subject) in [nil, :moved, :org]
+
+          defp state(subject) do
+            case subject do
+              %Org{} = org ->
+                org.state
+
+              %Card{} = card ->
+                case card do
+                  %{org: %Org{} = org} -> state(org)
+                  %{project: %Project{} = project} -> state(project)
+                  %{org_id: id} when is_binary(id) -> lookup(:org, id)
+                  %{project_id: id} when is_binary(id) -> lookup(:project, id)
+                  %{id: id} -> lookup(:card, id)
+                end
+
+              %Value{} = value ->
+                case value do
+                  %{rule: %{} = rule} -> state(rule)
+                  %{card_id: id} -> lookup(:card, id)
+                end
+
+              %Board{} = board ->
+                case board do
+                  %{project: %Project{} = project} -> state(project)
+                  %{card: %Card{} = card} -> state(card)
+                  %{project_id: id} when is_binary(id) -> lookup(:project, id)
+                end
+
+              %Project{} = project ->
+                case project do
+                  %{org: %Org{} = org} -> state(org)
+                  %{org_id: id} when is_binary(id) -> lookup(:org, id)
+                  %{id: id} when is_binary(id) -> lookup(:project, id)
+                end
+
+              %struct{} when struct in [Rule, RuleGroup] ->
+                if subject.org_id,
+                  do: lookup(:org, subject.org_id),
+                  else: lookup(:project, subject.project_id)
+
+              %Share{} = share ->
+                case share do
+                  %{board: %Board{} = board} -> state(board)
+                  %{board_id: id} when is_binary(id) -> lookup(:board, id)
+                end
+
+              %Team{} = team ->
+                case team do
+                  %{org: %Org{} = org} -> state(org)
+                  %{org_id: id} when is_binary(id) -> lookup(:org, id)
+                end
+
+              org_id when is_binary(org_id) ->
+                lookup(:org, org_id)
+
+              state when state in [:project, :moving, :moved, :undoing, :failed, :settling, :org] ->
+                state
+            end
+          end
+
+          defp lookup(key, id), do: Process.get({key, id})
+        end
+
+        defmodule Boards do
+          def get(board_id, person) do
+            with {:ok, board} <- Process.get({:board, board_id}),
+                 org_id = board.project.org_id,
+                 true <- not board.private || board.owner_id == person.id || {:error, :forbidden},
+                 :ok <- Process.get({:check, board.project, org_id}) do
+              {:ok, board}
+            end
+          end
+
+          def copy(board_id, private, person) do
+            with {:ok, %{project: project} = board} <- get(board_id, person),
+                 private? = if(private == nil, do: board.private, else: private),
+                 :ok <- authorize(person, board.project, private?) do
+              scoped? = Scope.org_scope?(board.project)
+
+              rules =
+                Query.filter(Rule, %Query.Expr{
+                  params: [
+                    {Query.not_nil!(project.org_id), :org_id},
+                    {Query.not_nil!(project.id), :project_id}
+                  ]
+                })
+
+              legacy? = Resolver.legacy?(%{team_id: board.project.team_id})
+              {board, rules, scoped?, legacy?}
+            end
+          end
+
+          defp authorize(person, project, private?) do
+            if member = Process.get({:member, Resolver.org_id(project), person.id}) do
+              if private? or member.admin, do: :ok, else: {:error, :forbidden}
+            else
+              {:error, :forbidden}
+            end
+          end
+        end
+        """
+      }
+
+      assert_no_warnings(files)
+    end
   end
 
   describe "undefined warnings" do
