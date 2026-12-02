@@ -222,9 +222,13 @@ defmodule Code.Formatter do
     }
   end
 
-  defp format_comment(%{text: text} = comment) do
-    %{comment | text: format_comment_text(text)}
+  # Comments are always followed by a line break, so they are
+  # zero-width to never cause the surrounding groups to break
+  defp format_comment(%{text: text} = comment) when is_binary(text) do
+    %{comment | text: string(format_comment_text(text), 0)}
   end
+
+  defp format_comment(comment), do: comment
 
   defp format_comment_text("#"), do: "#"
   defp format_comment_text("#!" <> rest), do: "#!" <> rest

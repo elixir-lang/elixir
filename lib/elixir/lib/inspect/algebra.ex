@@ -736,6 +736,34 @@ defmodule Inspect.Algebra do
   end
 
   @doc ~S"""
+  Creates a document represented by string with the given `length`.
+
+  The `length` is used instead of the string size when deciding
+  if the document fits. This is useful when the string has a visible
+  width different from its number of graphemes, or when it must never
+  contribute to the document size, such as a comment that is always
+  followed by a line break.
+
+  ## Examples
+
+      iex> doc = Inspect.Algebra.glue(Inspect.Algebra.string("hello"), " ", "world")
+      iex> doc = Inspect.Algebra.group(doc)
+      iex> Inspect.Algebra.format(doc, 6)
+      "hello\nworld"
+
+      iex> doc = Inspect.Algebra.glue(Inspect.Algebra.string("hello", 0), " ", "world")
+      iex> doc = Inspect.Algebra.group(doc)
+      iex> Inspect.Algebra.format(doc, 6)
+      "hello world"
+
+  """
+  @doc since: "1.22.0"
+  @spec string(String.t(), non_neg_integer()) :: doc_string
+  def string(string, length) when is_binary(string) and is_integer(length) and length >= 0 do
+    doc_string(string, length)
+  end
+
+  @doc ~S"""
   Concatenates two document entities returning a new document.
 
   ## Examples

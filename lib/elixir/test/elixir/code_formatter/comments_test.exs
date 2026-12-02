@@ -1262,6 +1262,18 @@ defmodule Code.Formatter.CommentsTest do
       """
     end
 
+    test "with one-line clauses and comments over the line length" do
+      assert_same ~S"""
+                  case x do
+                    # long comment
+                    a -> b
+                    # long comment
+                    c -> d
+                  end
+                  """,
+                  @short_length
+    end
+
     test "with multiple clauses and args" do
       bad = ~S"""
       assert do # do
