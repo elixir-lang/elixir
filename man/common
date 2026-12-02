@@ -28,8 +28,6 @@ Adds the specified directory to the end of the code path. If the directory alrea
 .Pp
 See also the function
 .Sy Code.append_path/1 .
-.It Fl -app Ar application
-Starts the specified application and all its dependencies.
 .It Fl -boot Ar file
 Specifies the name of the boot file,
 .Ar file Ns .boot, which is used to start the system. Unless File contains an absolute path, the system searches for Ar file Ns .boot in the current and $ROOT/bin directories.
