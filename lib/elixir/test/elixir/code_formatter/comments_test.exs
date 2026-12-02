@@ -1004,6 +1004,36 @@ defmodule Code.Formatter.CommentsTest do
             )
       """
     end
+
+    test "in parens with trailing comments" do
+      bad = """
+      @type t :: (a -> b
+                    # comment
+                  )
+      """
+
+      assert_format bad, """
+      @type t :: (
+              a ->
+                b
+                # comment
+            )
+      """
+
+      bad = """
+      @type t :: (-> b
+                    # comment
+                  )
+      """
+
+      assert_format bad, """
+      @type t :: (
+              () ->
+                b
+                # comment
+            )
+      """
+    end
   end
 
   describe "do-end blocks" do
