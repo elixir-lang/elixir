@@ -4,7 +4,7 @@
 
 defmodule Date.Range do
   @moduledoc """
-  Returns an inclusive range between dates.
+  Represents an inclusive range between dates.
 
   Ranges must be created with the `Date.range/2` or `Date.range/3` function.
 
