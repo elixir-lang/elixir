@@ -320,10 +320,10 @@ defmodule IEx do
 
   ## The .iex.exs file
 
-  When starting, IEx looks for a configured path, then for a local `.iex.exs` file
-  (located in the current working directory), then for a global `.iex.exs` file
-  located inside the directory pointed by the `IEX_HOME` environment variable
-  (which defaults to `~`) and loads the first one it finds (if any).
+  When a startup file is configured, IEx checks only that path. With the
+  default configuration, IEx looks for `.iex.exs` in the current working
+  directory and then in `IEX_HOME` (which defaults to `~`), loading the first
+  file it finds.
 
   The code in the chosen `.iex.exs` file is evaluated line by line in the shell's
   context, as if each line were being typed in the shell. For instance, any modules
