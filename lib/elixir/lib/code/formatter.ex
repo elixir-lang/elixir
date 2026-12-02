@@ -2023,8 +2023,25 @@ defmodule Code.Formatter do
 
   ## Type functions
 
+  defp paren_fun_to_algebra([{:->, _meta, [args, body]}] = clauses, state) do
+    # Comments in the arguments are only kept next to them when the
+    # clause starts on its own line, and trailing comments in the body
+    # must be followed by a newline before the closing paren
+    {_leading, trailing, _body} = pop_comments(body, false, true)
+
+    if comments?(args) or trailing != [] do
+      paren_clauses_to_algebra(clauses, state)
+    else
+      single_paren_fun_to_algebra(clauses, state)
+    end
+  end
+
+  defp paren_fun_to_algebra(clauses, state) do
+    paren_clauses_to_algebra(clauses, state)
+  end
+
   # (-> block)
-  defp paren_fun_to_algebra([{:->, _meta, [[], body]}] = clauses, state) do
+  defp single_paren_fun_to_algebra([{:->, _meta, [[], body]}] = clauses, state) do
     {body_doc, state} = block_to_algebra(body, state)
 
     doc =
@@ -2040,30 +2057,22 @@ defmodule Code.Formatter do
   # (x -> y)
   # (x ->
   #    y)
-  defp paren_fun_to_algebra([{:->, _meta, [args, body]}] = clauses, state) do
-    if comments?(args) do
-      paren_clauses_to_algebra(clauses, state)
-    else
-      {args_doc, state} = clause_args_to_algebra_with_comments(args, state)
-      {body_doc, state} = block_to_algebra(body, state)
-      break_or_line = clause_break_or_line(clauses, state)
+  defp single_paren_fun_to_algebra([{:->, _meta, [args, body]}] = clauses, state) do
+    {args_doc, state} = clause_args_to_algebra_with_comments(args, state)
+    {body_doc, state} = block_to_algebra(body, state)
+    break_or_line = clause_break_or_line(clauses, state)
 
-      doc =
-        args_doc
-        |> ungroup_if_group()
-        |> concat(" ->")
-        |> group()
-        |> concat(break_or_line |> concat(body_doc) |> nest(2))
-        |> wrap_in_parens()
-        |> maybe_force_clauses(clauses, state)
-        |> group()
+    doc =
+      args_doc
+      |> ungroup_if_group()
+      |> concat(" ->")
+      |> group()
+      |> concat(break_or_line |> concat(body_doc) |> nest(2))
+      |> wrap_in_parens()
+      |> maybe_force_clauses(clauses, state)
+      |> group()
 
-      {doc, state}
-    end
-  end
-
-  defp paren_fun_to_algebra(clauses, state) do
-    paren_clauses_to_algebra(clauses, state)
+    {doc, state}
   end
 
   # (
