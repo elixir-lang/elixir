@@ -649,6 +649,144 @@ defmodule Module.Types.RecursiveTest do
     end
   end
 
+  describe "memoized emptiness" do
+    # x_i = nil or {:t_i_j, x_j} for every j in 1..n: every equation refers
+    # to every other one, so the same types are reached from many paths.
+    defp dense_equations(n, drop \\ nil) do
+      Map.new(1..n, fn i ->
+        branches =
+          for j <- 1..n, {i, j} != drop do
+            {:tuple, [atom([:"t#{i}_#{j}"]), {:var, :"x#{j}"}]}
+          end
+
+        {:"x#{i}", Enum.reduce(branches, atom([nil]), &{:or, &2, &1})}
+      end)
+    end
+
+    @tag timeout: 10_000
+    test "compares equivalent copies of a densely recursive system" do
+      equations = dense_equations(8)
+      left = recursive(:x1, equations)
+      right = recursive(:x1, Map.put(equations, :unused, term()))
+
+      assert left != right
+      assert subtype?(left, right)
+      assert subtype?(right, left)
+      assert equal?(left, right)
+
+      # Removing one branch gives a strict subtype
+      smaller = recursive(:x1, dense_equations(8, {8, 1}))
+      assert subtype?(smaller, right)
+      refute subtype?(right, smaller)
+    end
+
+    test "rolls back the results found under a failed assumption" do
+      # Checking {k, j} assumes k is empty, then finds j = {k} empty under
+      # that assumption, before finding k non-empty through {:a}. Asking j
+      # again in the same check must not reuse the result found for j.
+      equations = %{
+        k: {:or, {:tuple, [{:var, :j}]}, {:tuple, [atom([:a])]}},
+        j: {:tuple, [{:var, :k}]}
+      }
+
+      k = recursive(:k, equations)
+      j = recursive(:j, equations)
+
+      refute empty?(tuple([k, j]))
+      refute empty?(tuple([j, k]))
+      refute subtype?(tuple([k, j]), atom())
+    end
+
+    test "rolls back non-empty results found under a failed assumption" do
+      # The field of x is {:b, term()} minus {:b, x}. Comparing x with a
+      # copy skips negative maps whose fields look disjoint under an
+      # assumption that is later found wrong, which makes some lines look
+      # non-empty: those results must be dropped with the assumption.
+      b = atom([:b])
+      field = {:diff, {:tuple, [b, term()]}, {:or, b, {:tuple, [b, {:var, :x}]}}}
+      equations = %{x: {:closed_map, [x: {field, false}]}}
+      left = recursive(:x, equations)
+      right = distinct_x(equations)
+
+      refute empty?(left)
+      assert subtype?(left, right)
+      assert subtype?(right, left)
+
+      # x is assumed empty, so the meet of {x} with {term()} is empty and the
+      # negative {x} is skipped: the tuple part of x looks non-empty. Then x
+      # is found non-empty through its list part, and the tuple part, which
+      # is empty, is checked again.
+      x =
+        recursive(:x, %{
+          x:
+            {:or,
+             {:diff, tuple([term()]),
+              {:or, {:tuple, [{:var, :x}]}, {:tuple, [{:not, {:var, :x}}]}}},
+             {:non_empty_list, integer()}}
+        })
+
+      tuples = Map.take(unfold(x), [:tuple])
+      assert empty?(tuples)
+      assert empty?(tuple([tuples, x]))
+      assert empty?(tuple([x, tuples]))
+      assert subtype?(tuple([x, tuples]), atom())
+
+      # Same shape with closed maps
+      m =
+        recursive(:m, %{
+          m:
+            {:or,
+             {:diff, closed_map(a: {term(), false}),
+              {:or, {:closed_map, [a: {{:var, :m}, false}]},
+               {:closed_map, [a: {{:not, {:var, :m}}, false}]}}}, {:non_empty_list, integer()}}
+        })
+
+      maps = Map.take(unfold(m), [:map])
+      assert empty?(maps)
+      assert empty?(tuple([m, maps]))
+      assert subtype?(tuple([m, maps]), atom())
+
+      # x = {map() and not r} is empty, as r contains every map
+      t =
+        recursive(:t, %{
+          r: {:or, {:tuple, [{:var, :x}]}, open_map()},
+          x:
+            {:and, {:and, {:tuple, [term()]}, {:not, {:tuple, [{:var, :r}]}}},
+             {:not, {:tuple, [{:not, open_map()}]}}},
+          t: {:tuple, [{:var, :r}, {:var, :x}]}
+        })
+
+      assert empty?(t)
+    end
+
+    test "early exits in map checks" do
+      domain = to_domain_keys(atom())
+      closed_b = closed_map(b: {integer(), false})
+
+      # Checking t assumes t is empty, so the domain of the line is empty
+      # and the closed negative map is checked field by field, until a
+      # required field missing from it exits early.
+      equations = %{
+        t: {:diff, {:closed_map, [{domain, {:var, :t}}, {:a, {integer(), false}}]}, closed_b}
+      }
+
+      t = recursive(:t, equations)
+      refute empty?(t)
+      assert subtype?(t, recursive(:t, Map.put(equations, :unused, term())))
+
+      # Intersecting map literals exits early when a required field is empty
+      equations = %{
+        u:
+          {:or, atom([nil]),
+           {:diff, {:closed_map, [{domain, {:var, :u}}, {:a, {integer(), false}}]}, closed_b}}
+      }
+
+      u = recursive(:u, equations)
+      assert subtype?(closed_map(a: {integer(), false}), u)
+      refute subtype?(u, atom([nil]))
+    end
+  end
+
   describe "type operators" do
     test "tuples" do
       # X = {integer(), X} | {integer(), atom()}
