@@ -416,7 +416,7 @@ defmodule JSON do
     decoders =
       case decoders do
         [] -> %{null: nil, integer: &decode_integer/1}
-        _ -> Map.new([{:null, nil}, {:integer, &decode_integer/1} | decoders])
+        _ -> Map.new([null: nil, integer: &decode_integer/1] ++ decoders)
       end
 
     try do
