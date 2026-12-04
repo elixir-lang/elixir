@@ -7,6 +7,7 @@ defmodule Module.Types.RecursiveTest do
   use ExUnit.Case, async: true
 
   import Module.Types.Descr
+  import Module.Types.Of, only: [chardata: 0]
 
   setup do
     Process.flag(:max_heap_size, %{size: 25_000_000, kill: true, error_logger: false})
@@ -14,18 +15,23 @@ defmodule Module.Types.RecursiveTest do
   end
 
   defp recursive_node(descr) do
-    recursive(%{X: fn _recur -> descr end})
+    recursive(%{X: descr})
     |> Map.fetch!(:X)
   end
 
   # linked_list(T) = {T, linked_list(T)} | nil
   defp linked_list(descr) do
     recursive(%{
-      X: fn recur -> tuple([descr, recur.(:X)]) |> bare_union(atom([nil])) end
+      X: {:or, [{:tuple, [descr, {:var, :X}]}, atom([nil])]}
     })
     |> Map.fetch!(:X)
     |> unfold()
   end
+
+  # Nodes are identified by their equations, so building the same equations
+  # twice gives the same node. An unused equation makes the :x node distinct
+  # from recursive(equations).x, while being the same type.
+  defp distinct_x(equations), do: recursive(Map.put(equations, :unused, term())).x
 
   defp int_linked_list(), do: linked_list(integer())
   defp number_linked_list(), do: linked_list(opt_union(integer(), float()))
@@ -33,16 +39,40 @@ defmodule Module.Types.RecursiveTest do
   # binary_tree(T) = {T, binary_tree(T), binary_tree(T)} | nil
   defp binary_tree(descr) do
     recursive(%{
-      T: fn recur ->
-        tuple([descr, recur.(:T), recur.(:T)])
-        |> bare_union(atom([nil]))
-      end
+      T: {:or, [{:tuple, [descr, {:var, :T}, {:var, :T}]}, atom([nil])]}
     })
     |> Map.fetch!(:T)
     |> unfold()
   end
 
   describe "construction" do
+    test "chardata can be escaped and pretty printed" do
+      # Nodes are plain data, so they can be embedded in compiled code
+      {escaped, []} = chardata() |> Macro.escape() |> Code.eval_quoted()
+      assert escaped == chardata()
+
+      expected =
+        """
+        recur(
+          t1,
+          binary() or empty_list() or
+            non_empty_list(
+              recur(
+                t2,
+                binary() or empty_list() or integer() or non_empty_list(t2, binary() or empty_list())
+              ),
+              binary() or empty_list()
+            )
+        )
+        """
+        |> String.trim()
+
+      assert to_quoted_string(chardata()) == expected
+
+      assert to_quoted(tuple([atom([:file]), chardata()])) ==
+               {:{}, [], [to_quoted(atom([:file])), to_quoted(chardata())]}
+    end
+
     test "node infrastructure" do
       descr = integer()
 
@@ -55,7 +85,7 @@ defmodule Module.Types.RecursiveTest do
 
       node =
         recursive(%{
-          X: fn _ -> integer() end
+          X: integer()
         })
         |> Map.fetch!(:X)
 
@@ -102,7 +132,7 @@ defmodule Module.Types.RecursiveTest do
     test "constructors accept recursive nodes" do
       # X = nil or {integer(), X}
       %{X: node} =
-        recursive(%{X: fn recur -> bare_union(atom([nil]), tuple([integer(), recur.(:X)])) end})
+        recursive(%{X: {:or, [atom([nil]), {:tuple, [integer(), {:var, :X}]}]}})
 
       value = tuple([integer(), atom([nil])])
       keys = to_domain_keys(atom())
@@ -139,16 +169,256 @@ defmodule Module.Types.RecursiveTest do
     end
   end
 
+  describe "syntactic equations" do
+    test "allows set operations on variables under constructors" do
+      # X = list(X or integer()) or nil
+      %{x: x} =
+        recursive(%{x: {:or, [{:list, {:or, [{:var, :x}, integer()]}}, atom([nil])]}})
+
+      assert subtype?(atom([nil]), x)
+      assert subtype?(list(integer()), x)
+      assert subtype?(list(list(integer())), x)
+      assert subtype?(list(atom([nil])), x)
+      refute subtype?(list(atom()), x)
+      refute subtype?(integer(), x)
+
+      assert to_quoted_string(x) ==
+               """
+               recur(
+                 t1,
+                 nil or empty_list() or
+                   non_empty_list(recur(t2, nil or empty_list() or integer() or non_empty_list(t2)))
+               )\
+               """
+    end
+
+    test "matches hand hoisted equations" do
+      binary_or_empty = {:or, [binary(), empty_list()]}
+
+      # unicode:chardata() as a single equation
+      %{chardata: chardata} =
+        recursive(%{
+          chardata:
+            {:or,
+             [
+               binary(),
+               empty_list(),
+               {:non_empty_list, {:or, [integer(), {:var, :chardata}]}, binary_or_empty}
+             ]}
+        })
+
+      # The same type with the list element hoisted by hand into :head
+      %{chardata: hoisted} =
+        recursive(%{
+          chardata:
+            {:or, [binary(), empty_list(), {:non_empty_list, {:var, :head}, binary_or_empty}]},
+          head: {:or, [integer(), {:var, :chardata}]}
+        })
+
+      assert equal?(chardata, hoisted)
+      assert subtype?(list(list(list(binary()))), chardata)
+      assert subtype?(list(non_empty_list(integer(), binary())), chardata)
+      refute subtype?(list(atom()), chardata)
+      refute subtype?(non_empty_list(integer(), atom()), chardata)
+    end
+
+    test "shares identical hoisted arguments" do
+      # x = nil or {x or integer(), ...} with seven identical arguments. Each
+      # argument is hoisted, and they must share one equation: as separate
+      # nodes, every one of them would be printed again inside the others.
+      arg = {:or, [{:var, :x}, integer()]}
+      %{x: hoisted} = recursive(%{x: {:or, [atom([nil]), {:tuple, List.duplicate(arg, 7)}]}})
+
+      %{x: by_hand} =
+        recursive(%{
+          x: {:or, [atom([nil]), {:tuple, List.duplicate({:var, :a}, 7)}]},
+          a: arg
+        })
+
+      assert equal?(hoisted, by_hand)
+      assert to_quoted_string(hoisted) == to_quoted_string(by_hand)
+    end
+
+    test "supports intersections, differences, and negations" do
+      # X = nil or {X and not nil} or {X}
+      %{x: x} =
+        recursive(%{
+          x:
+            {:or,
+             [
+               atom([nil]),
+               {:tuple, [{:and, [{:var, :x}, {:not, atom([nil])}]}]},
+               {:tuple, [{:var, :x}]}
+             ]}
+        })
+
+      assert subtype?(tuple([tuple([atom([nil])])]), x)
+      refute subtype?(tuple([integer()]), x)
+
+      # X = (nil or {X, X}) and not {nil, nil}
+      %{x: x} =
+        recursive(%{
+          x:
+            {:diff, {:or, [atom([nil]), {:tuple, [{:var, :x}, {:var, :x}]}]},
+             tuple([atom([nil]), atom([nil])])}
+        })
+
+      assert subtype?(atom([nil]), x)
+      refute subtype?(tuple([atom([nil]), atom([nil])]), x)
+      refute subtype?(tuple([atom([nil]), tuple([atom([nil]), atom([nil])])]), x)
+    end
+
+    test "supports maps, open tuples, and mutual recursion" do
+      %{m: m} =
+        recursive(%{
+          m: {:or, [atom([nil]), {:closed_map, [next: {{:or, [{:var, :m}, integer()]}, false}]}]}
+        })
+
+      assert subtype?(closed_map(next: {closed_map(next: {integer(), false}), false}), m)
+      refute subtype?(closed_map(next: {atom(), false}), m)
+
+      %{x: x, y: y} =
+        recursive(%{
+          x: {:or, [atom([nil]), {:open_tuple, [integer(), {:var, :y}]}]},
+          y: {:or, [atom([nil]), {:tuple, [boolean(), {:var, :x}]}]}
+        })
+
+      assert subtype?(tuple([integer(), tuple([boolean(), atom([nil])]), float()]), x)
+      assert subtype?(tuple([boolean(), atom([nil])]), y)
+    end
+
+    test "inlines variables outside of constructors" do
+      %{a: a} =
+        recursive(%{
+          a: {:var, :b},
+          b: {:or, [atom([nil]), {:tuple, [integer(), {:var, :a}]}]}
+        })
+
+      assert to_quoted_string(a) == "recur(t1, nil or {integer(), t1})"
+    end
+
+    test "returns only the given equations and builds stable auxiliary nodes" do
+      equations = %{x: {:or, [atom([nil]), {:tuple, [{:or, [{:var, :x}, integer()]}]}]}}
+      nodes = recursive(equations)
+
+      assert Map.keys(nodes) == [:x]
+      assert unfold(nodes.x) == unfold(nodes.x)
+    end
+
+    test "tells apart equations of the same group" do
+      # x and y share their group key, so emptiness and printing must not
+      # mistake one for the other: y = {x} is not empty because x is not.
+      %{x: x, y: y} =
+        recursive(%{
+          x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]},
+          y: {:tuple, [{:var, :x}]}
+        })
+
+      refute empty?(x)
+      refute empty?(y)
+      assert to_quoted_string(y) == "recur(t1, {recur(t2, nil or {t2})})"
+    end
+
+    test "builds nodes that can be escaped" do
+      %{x: x} = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}})
+      {escaped, []} = x |> Macro.escape() |> Code.eval_quoted()
+
+      assert escaped == x
+      assert subtype?(tuple([atom([nil])]), escaped)
+    end
+
+    test "identifies nodes by their equations" do
+      equations = %{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}
+
+      # The same equations give the same node, wherever they are built
+      assert recursive(equations) == recursive(equations)
+
+      # Other equations give another node, even for the same type
+      other = recursive(%{y: {:or, [atom([nil]), {:tuple, [{:var, :y}]}]}}).y
+      assert other != recursive(equations).x
+      assert equal?(other, recursive(equations).x)
+    end
+
+    test "accepts nodes of other groups as types" do
+      # child = nil or {child} and parent = nil or {child, parent}. Both
+      # equations are named :x, and each :x refers to its own group.
+      child = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}).x
+      parent = recursive(%{x: {:or, [atom([nil]), {:tuple, [child, {:var, :x}]}]}}).x
+
+      assert parent != child
+      assert subtype?(tuple([tuple([atom([nil])]), atom([nil])]), parent)
+      refute subtype?(tuple([integer(), atom([nil])]), parent)
+      refute subtype?(tuple([atom([nil]), tuple([atom([nil])])]), parent)
+
+      {escaped, []} = parent |> Macro.escape() |> Code.eval_quoted()
+      assert escaped == parent
+    end
+
+    test "rejects invalid equations" do
+      assert_raise ArgumentError, ~r"recursive equation :x is not contractive", fn ->
+        recursive(%{x: {:or, [{:var, :x}, integer()]}})
+      end
+
+      assert_raise ArgumentError, ~r"is not contractive", fn ->
+        recursive(%{x: {:var, :y}, y: {:and, [{:var, :x}, atom()]}})
+      end
+
+      assert_raise ArgumentError, "unknown recursive variable :unknown", fn ->
+        recursive(%{x: {:tuple, [{:var, :unknown}]}})
+      end
+
+      assert_raise ArgumentError, ~r"invalid recursive equation term", fn ->
+        recursive(%{x: {:unknown, integer()}})
+      end
+    end
+
+    test "checks equations without raising" do
+      assert recursive_check(%{x: {:or, [{:list, {:or, [{:var, :x}, integer()]}}, atom([nil])]}}) ==
+               :ok
+
+      assert recursive_check(%{x: {:or, [{:var, :x}, integer()]}}) ==
+               {:error, {:not_contractive, :x}}
+
+      assert {:error, {:not_contractive, _}} =
+               recursive_check(%{x: {:var, :y}, y: {:and, [{:var, :x}, atom()]}})
+
+      assert recursive_check(%{x: {:tuple, [{:var, :unknown}]}}) ==
+               {:error, {:unknown_variable, :unknown}}
+
+      # a cycle that does not go through the starting equation
+      assert recursive_check(%{p: {:var, :q}, q: {:or, [{:var, :q}, integer()]}}) ==
+               {:error, {:not_contractive, :q}}
+
+      # shared unguarded references are explored once: x_i = x_{i+1} or x_{i+2}
+      chain =
+        Map.new(0..59, fn i -> {i, {:or, [{:var, i + 1}, {:var, i + 2}]}} end)
+        |> Map.merge(%{60 => integer(), 61 => atom()})
+
+      assert recursive_check(chain) == :ok
+      # every equation is then on a cycle, and any of them may be reported
+      assert {:error, {:not_contractive, name}} = recursive_check(Map.put(chain, 61, {:var, 0}))
+      assert name in 0..61
+
+      # unknown variables are reported before contractivity
+      assert recursive_check(%{x: {:or, [{:var, :x}, {:list, {:var, :unknown}}]}}) ==
+               {:error, {:unknown_variable, :unknown}}
+
+      assert_raise ArgumentError, ~r"invalid recursive equation term", fn ->
+        recursive_check(%{x: {:unknown, integer()}})
+      end
+    end
+  end
+
   describe "emptiness and subtyping" do
     test "emptiness" do
       # X = {X, X} is empty (no base case)
-      %{X: nx} = recursive(%{X: fn recur -> tuple([recur.(:X), recur.(:X)]) end})
+      %{X: nx} = recursive(%{X: {:tuple, [{:var, :X}, {:var, :X}]}})
       tx = unfold(nx)
 
       assert empty?(tx)
 
       # X = {X} is empty, so {X} is empty too
-      %{X: nx} = recursive(%{X: fn recur -> tuple([recur.(:X)]) end})
+      %{X: nx} = recursive(%{X: {:tuple, [{:var, :X}]}})
       tx = unfold(nx)
       ttx = tuple([tx])
 
@@ -158,7 +428,7 @@ defmodule Module.Types.RecursiveTest do
       # X = {integer()} | {X, X} has base case, not empty
       %{X: nx} =
         recursive(%{
-          X: fn recur -> bare_union(tuple([integer()]), tuple([recur.(:X), recur.(:X)])) end
+          X: {:or, [tuple([integer()]), {:tuple, [{:var, :X}, {:var, :X}]}]}
         })
 
       tx = unfold(nx)
@@ -169,8 +439,8 @@ defmodule Module.Types.RecursiveTest do
       # X = {int,Y} | nil, Y = {bool,X} | nil: both not empty
       %{X: node_x, Y: node_y} =
         recursive(%{
-          X: fn recur -> tuple([integer(), recur.(:Y)]) |> bare_union(atom([nil])) end,
-          Y: fn recur -> tuple([boolean(), recur.(:X)]) |> bare_union(atom([nil])) end
+          X: {:or, [{:tuple, [integer(), {:var, :Y}]}, atom([nil])]},
+          Y: {:or, [{:tuple, [boolean(), {:var, :X}]}, atom([nil])]}
         })
 
       tx = unfold(node_x)
@@ -195,8 +465,8 @@ defmodule Module.Types.RecursiveTest do
       # X = {Y}|nil, Y = {X}: X not empty, Y not empty (Y can hold {nil})
       %{X: nx, Y: ny} =
         recursive(%{
-          X: fn recur -> tuple([recur.(:Y)]) |> bare_union(atom([nil])) end,
-          Y: fn recur -> tuple([recur.(:X)]) end
+          X: {:or, [{:tuple, [{:var, :Y}]}, atom([nil])]},
+          Y: {:tuple, [{:var, :X}]}
         })
 
       tx = unfold(nx)
@@ -209,16 +479,16 @@ defmodule Module.Types.RecursiveTest do
         # X -> {Y}, Y -> {Z}, Z -> {X}
         {"3-cycle no base", true,
          %{
-           X: fn recur -> tuple([recur.(:Y)]) end,
-           Y: fn recur -> tuple([recur.(:Z)]) end,
-           Z: fn recur -> tuple([recur.(:X)]) end
+           X: {:tuple, [{:var, :Y}]},
+           Y: {:tuple, [{:var, :Z}]},
+           Z: {:tuple, [{:var, :X}]}
          }},
         # X -> {Y}, Y -> {Z}, Z -> {X} or nil
         {"3-cycle with base", false,
          %{
-           X: fn recur -> tuple([recur.(:Y)]) end,
-           Y: fn recur -> tuple([recur.(:Z)]) end,
-           Z: fn recur -> tuple([recur.(:X)]) |> bare_union(atom([nil])) end
+           X: {:tuple, [{:var, :Y}]},
+           Y: {:tuple, [{:var, :Z}]},
+           Z: {:or, [{:tuple, [{:var, :X}]}, atom([nil])]}
          }}
       ]
 
@@ -244,10 +514,12 @@ defmodule Module.Types.RecursiveTest do
       # X = non_empty_list(X, []) | non_empty_list(integer(), [])
       %{X: nx} =
         recursive(%{
-          X: fn recur ->
-            non_empty_list(recur.(:X), empty_list())
-            |> bare_union(non_empty_list(integer(), empty_list()))
-          end
+          X:
+            {:or,
+             [
+               {:non_empty_list, {:var, :X}, empty_list()},
+               non_empty_list(integer(), empty_list())
+             ]}
         })
 
       tx = unfold(nx)
@@ -259,7 +531,7 @@ defmodule Module.Types.RecursiveTest do
       # X = non_empty_list(integer(), X) | []
       tx =
         recursive(%{
-          X: fn recur -> non_empty_list(integer(), recur.(:X)) |> bare_union(empty_list()) end
+          X: {:or, [{:non_empty_list, integer(), {:var, :X}}, empty_list()]}
         })
         |> Map.fetch!(:X)
         |> unfold()
@@ -292,11 +564,13 @@ defmodule Module.Types.RecursiveTest do
       # X = non_empty_list(integer(), X) | non_empty_list(integer()) | []
       # Y = list(integer())
       gen = %{
-        X: fn recur ->
-          non_empty_list(integer(), recur.(:X))
-          |> bare_union(non_empty_list(integer(), empty_list()))
-          |> bare_union(empty_list())
-        end
+        X:
+          {:or,
+           [
+             {:non_empty_list, integer(), {:var, :X}},
+             non_empty_list(integer(), empty_list()),
+             empty_list()
+           ]}
       }
 
       tx = recursive(gen)[:X] |> unfold()
@@ -306,15 +580,19 @@ defmodule Module.Types.RecursiveTest do
       # Y = %{outer: %{inner: Y}} | %{outer: %{inner: integer}} | nil
       %{X: nx, Y: ny} =
         recursive(%{
-          X: fn recur ->
-            closed_map(outer: {closed_map(inner: {recur.(:X), false}), false})
-            |> bare_union(atom([nil]))
-          end,
-          Y: fn recur ->
-            closed_map(outer: {closed_map(inner: {recur.(:Y), false}), false})
-            |> bare_union(closed_map(outer: {closed_map(inner: {integer(), false}), false}))
-            |> bare_union(atom([nil]))
-          end
+          X:
+            {:or,
+             [
+               {:closed_map, outer: {{:closed_map, inner: {{:var, :X}, false}}, false}},
+               atom([nil])
+             ]},
+          Y:
+            {:or,
+             [
+               {:closed_map, outer: {{:closed_map, inner: {{:var, :Y}, false}}, false}},
+               closed_map(outer: {closed_map(inner: {integer(), false}), false}),
+               atom([nil])
+             ]}
         })
 
       tx = unfold(nx)
@@ -325,10 +603,8 @@ defmodule Module.Types.RecursiveTest do
       # Y = nil | {integer or float, Y}
       %{X: nx, Y: ny} =
         recursive(%{
-          X: fn recur -> tuple([integer(), recur.(:X)]) |> bare_union(atom([nil])) end,
-          Y: fn recur ->
-            tuple([bare_union(integer(), float()), recur.(:Y)]) |> bare_union(atom([nil]))
-          end
+          X: {:or, [{:tuple, [integer(), {:var, :X}]}, atom([nil])]},
+          Y: {:or, [{:tuple, [bare_union(integer(), float()), {:var, :Y}]}, atom([nil])]}
         })
 
       tx = unfold(nx)
@@ -337,18 +613,21 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "subtyping through function codomains" do
-      # W = (-> W), built twice so that the two copies are distinct nodes
-      w = fn -> recursive(%{W: fn recur -> fun([], recur.(:W)) end}) |> Map.fetch!(:W) end
+      # x = (-> x), built twice so that the two copies are distinct nodes
+      equations = %{x: {:fun, [], {:var, :x}}}
+      left = recursive(equations).x
+      right = distinct_x(equations)
 
-      assert equal?(w.(), w.())
-      refute subtype?(w.(), fun([], atom([:ok])))
+      assert left != right
+      assert equal?(left, right)
+      refute subtype?(left, fun([], atom([:ok])))
     end
 
     test "recursive map domains" do
       # X = %{atom() => X}
       %{X: node} =
         recursive(%{
-          X: fn recur -> open_map([{to_domain_keys(atom()), recur.(:X)}]) end
+          X: {:open_map, [{to_domain_keys(atom()), {:var, :X}}]}
         })
 
       tx = unfold(node)
@@ -385,21 +664,17 @@ defmodule Module.Types.RecursiveTest do
       #            | %{optional(String.t()) => json_value}
       %{Json: json_value_node} =
         recursive(%{
-          Json: fn recur ->
-            scalar =
-              atom([nil])
-              |> bare_union(boolean())
-              |> bare_union(integer())
-              |> bare_union(float())
-              |> bare_union(binary())
-
-            array = list(recur.(:Json))
-            object = open_map([{to_domain_keys(binary()), recur.(:Json)}])
-
-            scalar
-            |> bare_union(array)
-            |> bare_union(object)
-          end
+          Json:
+            {:or,
+             [
+               atom([nil])
+               |> bare_union(boolean())
+               |> bare_union(integer())
+               |> bare_union(float())
+               |> bare_union(binary()),
+               {:list, {:var, :Json}},
+               {:open_map, [{to_domain_keys(binary()), {:var, :Json}}]}
+             ]}
         })
 
       json_value = unfold(json_value_node)
@@ -412,14 +687,13 @@ defmodule Module.Types.RecursiveTest do
       ## IO.chardata recursive type
       %{Char: chardata_node} =
         recursive(%{
-          Char: fn recur ->
-            head = integer() |> bare_union(binary())
-            tail = recur.(:Char)
-
-            binary()
-            |> bare_union(empty_list())
-            |> bare_union(non_empty_list(head, tail))
-          end
+          Char:
+            {:or,
+             [
+               binary()
+               |> bare_union(empty_list()),
+               {:non_empty_list, integer() |> bare_union(binary()), {:var, :Char}}
+             ]}
         })
 
       chardata = unfold(chardata_node)
@@ -430,23 +704,27 @@ defmodule Module.Types.RecursiveTest do
       assert subtype?(non_empty_list(binary(), binary()), chardata)
       refute subtype?(pid(), chardata)
 
+      ## The chardata/0 constructor is the real unicode:chardata()
+      assert subtype?(binary(), chardata())
+      assert subtype?(empty_list(), chardata())
+      assert subtype?(list(integer()), chardata())
+      assert subtype?(list(binary()), chardata())
+      assert subtype?(non_empty_list(integer(), binary()), chardata())
+      # nested chardata, which the equation above does not admit
+      assert subtype?(list(list(integer())), chardata())
+      assert subtype?(list(list(list(binary()))), chardata())
+      assert subtype?(list(non_empty_list(integer(), binary())), chardata())
+      refute subtype?(list(atom()), chardata())
+      refute subtype?(list(float()), chardata())
+      refute subtype?(non_empty_list(integer(), atom()), chardata())
+      refute subtype?(atom(), chardata())
+
       ## expression trees
       # Expr = integer() | {atom, Expr, Expr}, Binop = {atom, Expr, Expr}
       %{Expr: nexpr_node, Binop: nbinop_node} =
         recursive(%{
-          Expr: fn recur ->
-            bare_union(
-              integer(),
-              tuple([
-                atom(),
-                recur.(:Expr),
-                recur.(:Expr)
-              ])
-            )
-          end,
-          Binop: fn recur ->
-            tuple([atom(), recur.(:Expr), recur.(:Expr)])
-          end
+          Expr: {:or, [integer(), {:tuple, [atom(), {:var, :Expr}, {:var, :Expr}]}]},
+          Binop: {:tuple, [atom(), {:var, :Expr}, {:var, :Expr}]}
         })
 
       texpr = unfold(nexpr_node)
@@ -473,9 +751,7 @@ defmodule Module.Types.RecursiveTest do
       # X = {integer(), X} | {integer(), atom()}
       %{X: nx} =
         recursive(%{
-          X: fn recur ->
-            tuple([integer(), recur.(:X)]) |> bare_union(tuple([integer(), atom()]))
-          end
+          X: {:or, [{:tuple, [integer(), {:var, :X}]}, tuple([integer(), atom()])]}
         })
 
       t = unfold(nx)
@@ -496,7 +772,7 @@ defmodule Module.Types.RecursiveTest do
 
       # X = {X} | {atom()}
       %{X: nx} =
-        recursive(%{X: fn recur -> tuple([recur.(:X)]) |> bare_union(tuple([atom()])) end})
+        recursive(%{X: {:or, [{:tuple, [{:var, :X}]}, tuple([atom()])]}})
 
       tx = unfold(nx)
       t = opt_difference(tx, tuple([atom()]))
@@ -508,10 +784,12 @@ defmodule Module.Types.RecursiveTest do
       # X = %{a: integer(), b: X} | %{a: integer(), b: atom()}
       %{X: nx} =
         recursive(%{
-          X: fn recur ->
-            closed_map(a: {integer(), false}, b: {recur.(:X), false})
-            |> bare_union(closed_map(a: {integer(), false}, b: {atom(), false}))
-          end
+          X:
+            {:or,
+             [
+               {:closed_map, a: {integer(), false}, b: {{:var, :X}, false}},
+               closed_map(a: {integer(), false}, b: {atom(), false})
+             ]}
         })
 
       assert {false, type} = map_fetch_key(unfold(nx), :a)
@@ -523,10 +801,9 @@ defmodule Module.Types.RecursiveTest do
       # X = non_empty_list(integer(), X) | non_empty_list(integer(), [])
       %{X: nx} =
         recursive(%{
-          X: fn recur ->
-            non_empty_list(integer(), recur.(:X))
-            |> bare_union(non_empty_list(integer(), empty_list()))
-          end
+          X:
+            {:or,
+             [{:non_empty_list, integer(), {:var, :X}}, non_empty_list(integer(), empty_list())]}
         })
 
       assert {:ok, type} = list_hd(unfold(nx))
@@ -537,10 +814,9 @@ defmodule Module.Types.RecursiveTest do
       # X = non_empty_list(X, []) | non_empty_list(atom(), [])
       %{X: nx} =
         recursive(%{
-          X: fn recur ->
-            non_empty_list(recur.(:X), empty_list())
-            |> bare_union(non_empty_list(atom(), empty_list()))
-          end
+          X:
+            {:or,
+             [{:non_empty_list, {:var, :X}, empty_list()}, non_empty_list(atom(), empty_list())]}
         })
 
       assert {:ok, _type} = list_hd(unfold(nx))
@@ -550,7 +826,7 @@ defmodule Module.Types.RecursiveTest do
       # X = {X} | {atom()}
       %{X: nx} =
         recursive(%{
-          X: fn recur -> tuple([recur.(:X)]) |> bare_union(tuple([atom()])) end
+          X: {:or, [{:tuple, [{:var, :X}]}, tuple([atom()])]}
         })
 
       assert {:ok, type} = fun_apply(fun([term()], integer()), [nx], false)
@@ -560,7 +836,7 @@ defmodule Module.Types.RecursiveTest do
 
   describe "printing" do
     test "prints a recursive node and an unfolding" do
-      node = recursive(%{x: fn recur -> bare_union(atom([nil]), tuple([recur.(:x)])) end}).x
+      node = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}).x
 
       assert to_quoted_string(node) == "recur(t1, nil or {t1})"
       assert to_quoted_string(unfold(node)) == "nil or {recur(t1, nil or {t1})}"
@@ -569,8 +845,8 @@ defmodule Module.Types.RecursiveTest do
     test "prints mutually recursive definitions" do
       node =
         recursive(%{
-          x: fn recur -> bare_union(atom([nil]), tuple([integer(), recur.(:y)])) end,
-          y: fn recur -> bare_union(atom([nil]), tuple([boolean(), recur.(:x)])) end
+          x: {:or, [atom([nil]), {:tuple, [integer(), {:var, :y}]}]},
+          y: {:or, [atom([nil]), {:tuple, [boolean(), {:var, :x}]}]}
         }).x
 
       assert to_quoted_string(node) ==
@@ -578,16 +854,16 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "terminates on an intersection of recursive tuple fields" do
-      equations = %{x: fn recur -> bare_union(atom([nil]), tuple([recur.(:x)])) end}
+      equations = %{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}
       left = recursive(equations).x
-      right = recursive(equations).x
+      right = distinct_x(equations)
       type = bare_intersection(tuple([left]), tuple([right]))
 
       assert to_quoted_string(type) == "{recur(t1, nil or {t1})} and {recur(t1, nil or {t1})}"
     end
 
     test "keeps tuple exclusions restricted to tuples" do
-      node = recursive(%{x: fn recur -> bare_union(atom([nil]), tuple([recur.(:x)])) end}).x
+      node = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}).x
       type = bare_difference(tuple(), tuple([node]))
 
       assert to_quoted_string(type) == "{...} and not {recur(t1, nil or {t1})}"
@@ -595,11 +871,11 @@ defmodule Module.Types.RecursiveTest do
 
     test "terminates on an intersection of recursive map fields" do
       equations = %{
-        x: fn recur -> bare_union(atom([nil]), closed_map(a: {recur.(:x), false})) end
+        x: {:or, [atom([nil]), {:closed_map, a: {{:var, :x}, false}}]}
       }
 
       left = recursive(equations).x
-      right = recursive(equations).x
+      right = distinct_x(equations)
       type = bare_intersection(closed_map(a: {left, false}), closed_map(a: {right, false}))
 
       assert to_quoted_string(type) ==
@@ -607,7 +883,7 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "prints key types, optional fields, and a recursive __struct__ field" do
-      node = recursive(%{x: fn recur -> bare_union(atom([nil]), tuple([recur.(:x)])) end}).x
+      node = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}).x
       type = closed_map([{to_domain_keys(integer()), node}, {:a, {node, true}}])
 
       assert to_quoted_string(type) ==
@@ -618,9 +894,9 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "terminates on an intersection of recursive list elements" do
-      equations = %{x: fn recur -> bare_union(atom([nil]), non_empty_list(recur.(:x))) end}
+      equations = %{x: {:or, [atom([nil]), {:non_empty_list, {:var, :x}}]}}
       left = recursive(equations).x
-      right = recursive(equations).x
+      right = distinct_x(equations)
       type = bare_intersection(non_empty_list(left), non_empty_list(right))
 
       assert to_quoted_string(type) ==
@@ -632,11 +908,11 @@ defmodule Module.Types.RecursiveTest do
 
     test "terminates on an intersection of recursive list tails" do
       equations = %{
-        x: fn recur -> bare_union(empty_list(), non_empty_list(integer(), recur.(:x))) end
+        x: {:or, [empty_list(), {:non_empty_list, integer(), {:var, :x}}]}
       }
 
       left = recursive(equations).x
-      right = recursive(equations).x
+      right = distinct_x(equations)
       type = bare_intersection(non_empty_list(integer(), left), non_empty_list(integer(), right))
 
       assert to_quoted_string(type) ==
@@ -647,7 +923,7 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "preserves the list element type in another tuple field" do
-      node = recursive(%{x: fn recur -> bare_union(atom([nil]), tuple([recur.(:x)])) end}).x
+      node = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}).x
       endings = bare_negation(non_empty_list(term(), term()))
       type = tuple([node, non_empty_list(integer(), endings)])
 
@@ -656,7 +932,7 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "list last types" do
-      node = recursive(%{x: fn recur -> bare_union(atom([nil]), tuple([recur.(:x)])) end}).x
+      node = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}).x
       endings = bare_negation(non_empty_list(term(), term()))
       to_quoted_string = &to_quoted_string(tuple([node, &1]))
 
@@ -687,20 +963,20 @@ defmodule Module.Types.RecursiveTest do
 
     test "keeps the list element type after intersection" do
       equations = %{
-        x: fn recur -> bare_union(atom([nil]), non_empty_list(atom(), recur.(:x))) end
+        x: {:or, [atom([nil]), {:non_empty_list, atom(), {:var, :x}}]}
       }
 
       left = recursive(equations).x
-      right = recursive(equations).x
+      right = distinct_x(equations)
       type = opt_intersection(non_empty_list(integer(), left), non_empty_list(integer(), right))
 
       assert to_quoted_string(type) == "non_empty_list(integer(), nil)"
     end
 
     test "prints an intersection of recursive function results" do
-      equations = %{x: fn recur -> bare_union(atom([nil]), fun([integer()], recur.(:x))) end}
+      equations = %{x: {:or, [atom([nil]), {:fun, [integer()], {:var, :x}}]}}
       left = recursive(equations).x
-      right = recursive(equations).x
+      right = distinct_x(equations)
 
       assert to_quoted_string(bare_intersection(left, right)) ==
                """
@@ -711,7 +987,7 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "prints function exclusions with recursive arguments and results" do
-      node = recursive(%{x: fn recur -> bare_union(atom([nil]), tuple([recur.(:x)])) end}).x
+      node = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}).x
       type = bare_difference(fun(1), fun([node], node))
 
       assert to_quoted_string(type) ==
@@ -721,7 +997,7 @@ defmodule Module.Types.RecursiveTest do
     test "prints both static and dynamic parts" do
       node =
         recursive(%{
-          x: fn recur -> bare_union(atom([nil]), closed_map(a: {recur.(:x), false})) end
+          x: {:or, [atom([nil]), {:closed_map, a: {{:var, :x}, false}}]}
         }).x
 
       static = closed_map(a: {node, false})
@@ -732,16 +1008,16 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "keeps dynamic(integer()) inside a recursive definition" do
-      node = recursive(%{x: fn _ -> dynamic(integer()) end}).x
+      node = recursive(%{x: dynamic(integer())}).x
 
       assert to_quoted_string(tuple([node])) == "{recur(t1, dynamic(integer()))}"
     end
 
     test "numbers nested definitions by depth" do
-      child = recursive(%{x: fn recur -> bare_union(atom([nil]), tuple([recur.(:x)])) end}).x
+      child = recursive(%{x: {:or, [atom([nil]), {:tuple, [{:var, :x}]}]}}).x
 
       parent =
-        recursive(%{x: fn recur -> bare_union(atom([nil]), tuple([child, recur.(:x)])) end}).x
+        recursive(%{x: {:or, [atom([nil]), {:tuple, [child, {:var, :x}]}]}}).x
 
       assert to_quoted_string(parent) == "recur(t1, nil or {recur(t2, nil or {t2}), t1})"
     end
@@ -760,14 +1036,14 @@ defmodule Module.Types.RecursiveTest do
 
     # X = {integer(), X} | nil, as a node
     defp int_list_node() do
-      recursive(%{X: fn recur -> tuple([integer(), recur.(:X)]) |> bare_union(atom([nil])) end})
+      recursive(%{X: {:or, [{:tuple, [integer(), {:var, :X}]}, atom([nil])]}})
       |> Map.fetch!(:X)
     end
 
     # M = %{a: M} | nil, as a node
     defp rec_map_node() do
       recursive(%{
-        M: fn recur -> closed_map(a: {recur.(:M), false}) |> bare_union(atom([nil])) end
+        M: {:or, [{:closed_map, a: {{:var, :M}, false}}, atom([nil])]}
       })
       |> Map.fetch!(:M)
     end
@@ -777,9 +1053,7 @@ defmodule Module.Types.RecursiveTest do
     # M = %{a: M, b: descr} | nil
     defp rec_map_with(descr) do
       recursive(%{
-        M: fn recur ->
-          closed_map(a: {recur.(:M), false}, b: {descr, false}) |> bare_union(atom([nil]))
-        end
+        M: {:or, [{:closed_map, a: {{:var, :M}, false}, b: {descr, false}}, atom([nil])]}
       })
       |> Map.fetch!(:M)
       |> unfold()
@@ -787,7 +1061,7 @@ defmodule Module.Types.RecursiveTest do
 
     # M = %{atom() => M}
     defp domain_map() do
-      recursive(%{M: fn recur -> open_map([{to_domain_keys(atom()), recur.(:M)}]) end})
+      recursive(%{M: {:open_map, [{to_domain_keys(atom()), {:var, :M}}]}})
       |> Map.fetch!(:M)
       |> unfold()
     end
@@ -795,7 +1069,7 @@ defmodule Module.Types.RecursiveTest do
     # L = non_empty_list(integer(), L) | []
     defp tail_list() do
       recursive(%{
-        L: fn recur -> non_empty_list(integer(), recur.(:L)) |> bare_union(empty_list()) end
+        L: {:or, [{:non_empty_list, integer(), {:var, :L}}, empty_list()]}
       })
       |> Map.fetch!(:L)
       |> unfold()
@@ -804,7 +1078,7 @@ defmodule Module.Types.RecursiveTest do
     # L = non_empty_list(integer(), L) | atom(terminators) — an improper list
     defp improper_list(terminators) do
       recursive(%{
-        L: fn recur -> non_empty_list(integer(), recur.(:L)) |> bare_union(atom(terminators)) end
+        L: {:or, [{:non_empty_list, integer(), {:var, :L}}, atom(terminators)]}
       })
       |> Map.fetch!(:L)
       |> unfold()
@@ -812,7 +1086,7 @@ defmodule Module.Types.RecursiveTest do
 
     # E = {E, E} — no base case, so semantically empty
     defp empty_rec() do
-      recursive(%{E: fn recur -> tuple([recur.(:E), recur.(:E)]) end})
+      recursive(%{E: {:tuple, [{:var, :E}, {:var, :E}]}})
       |> Map.fetch!(:E)
       |> unfold()
     end
@@ -820,7 +1094,7 @@ defmodule Module.Types.RecursiveTest do
     test "required recursive map fields defer emptiness checks" do
       map =
         recursive(%{
-          M: fn recur -> closed_map(a: {recur.(:M), false}) end
+          M: {:closed_map, a: {{:var, :M}, false}}
         })
         |> Map.fetch!(:M)
         |> unfold()
@@ -833,8 +1107,8 @@ defmodule Module.Types.RecursiveTest do
     defp mutual_tuples() do
       %{X: nx, Y: ny} =
         recursive(%{
-          X: fn recur -> tuple([integer(), recur.(:Y)]) |> bare_union(atom([nil])) end,
-          Y: fn recur -> tuple([boolean(), recur.(:X)]) |> bare_union(atom([nil])) end
+          X: {:or, [{:tuple, [integer(), {:var, :Y}]}, atom([nil])]},
+          Y: {:or, [{:tuple, [boolean(), {:var, :X}]}, atom([nil])]}
         })
 
       {unfold(nx), unfold(ny)}
@@ -879,14 +1153,18 @@ defmodule Module.Types.RecursiveTest do
       # Y = %{a: %{a: X}} | %{a: %{a: atom()}}
       %{X: nx, Y: ny} =
         recursive(%{
-          X: fn recur ->
-            closed_map(a: {closed_map(a: {recur.(:X), false}), false})
-            |> bare_union(closed_map(a: {closed_map(a: {atom(), false}), false}))
-          end,
-          Y: fn recur ->
-            closed_map(a: {closed_map(a: {recur.(:Y), false}), false})
-            |> bare_union(closed_map(a: {closed_map(a: {atom(), false}), false}))
-          end
+          X:
+            {:or,
+             [
+               {:closed_map, a: {{:closed_map, a: {{:var, :X}, false}}, false}},
+               closed_map(a: {closed_map(a: {atom(), false}), false})
+             ]},
+          Y:
+            {:or,
+             [
+               {:closed_map, a: {{:closed_map, a: {{:var, :Y}, false}}, false}},
+               closed_map(a: {closed_map(a: {atom(), false}), false})
+             ]}
         })
 
       tx = unfold(nx)
@@ -899,8 +1177,8 @@ defmodule Module.Types.RecursiveTest do
       # Y = {{Y}} | {{atom()}}
       %{X: nx, Y: ny} =
         recursive(%{
-          X: fn recur -> tuple([tuple([recur.(:X)])]) |> bare_union(tuple([tuple([atom()])])) end,
-          Y: fn recur -> tuple([tuple([recur.(:Y)])]) |> bare_union(tuple([tuple([atom()])])) end
+          X: {:or, [{:tuple, [{:tuple, [{:var, :X}]}]}, tuple([tuple([atom()])])]},
+          Y: {:or, [{:tuple, [{:tuple, [{:var, :Y}]}]}, tuple([tuple([atom()])])]}
         })
 
       tx = unfold(nx)
@@ -914,10 +1192,12 @@ defmodule Module.Types.RecursiveTest do
       # The seen set must recognize repetition by BDD, not by node identity.
       head_list = fn ->
         recursive(%{
-          L: fn recur ->
-            non_empty_list(recur.(:L), empty_list())
-            |> bare_union(non_empty_list(integer(), empty_list()))
-          end
+          L:
+            {:or,
+             [
+               {:non_empty_list, {:var, :L}, empty_list()},
+               non_empty_list(integer(), empty_list())
+             ]}
         })
         |> Map.fetch!(:L)
         |> unfold()
@@ -1041,7 +1321,7 @@ defmodule Module.Types.RecursiveTest do
       # top map minus a recursive single key open map, which unfolds
       # back into the same leaf: X = %{..., a: X} (X is empty)
       x =
-        recursive(%{X: fn recur -> open_map(a: {recur.(:X), false}) end})
+        recursive(%{X: {:open_map, a: {{:var, :X}, false}}})
         |> Map.fetch!(:X)
 
       assert equal?(opt_difference(open_map(), x), open_map())
@@ -1049,8 +1329,8 @@ defmodule Module.Types.RecursiveTest do
       # Y = %{..., a: Z}, Z = Y | nil
       y =
         recursive(%{
-          Y: fn recur -> open_map(a: {recur.(:Z), false}) end,
-          Z: fn recur -> bare_union(recur.(:Y), atom([nil])) end
+          Y: {:open_map, a: {{:var, :Z}, false}},
+          Z: {:or, [{:var, :Y}, atom([nil])]}
         })
         |> Map.fetch!(:Y)
 
@@ -1116,7 +1396,7 @@ defmodule Module.Types.RecursiveTest do
       # gradual element inside the recursive definition itself
       build = fn ->
         recursive(%{
-          X: fn recur -> tuple([dynamic(integer()), recur.(:X)]) |> bare_union(atom([nil])) end
+          X: {:or, [{:tuple, [dynamic(integer()), {:var, :X}]}, atom([nil])]}
         })
         |> Map.fetch!(:X)
         |> unfold()
@@ -1146,8 +1426,8 @@ defmodule Module.Types.RecursiveTest do
       # map <-> tuple mutual recursion: P = %{items: Q} | nil, Q = {integer(), P} | nil
       build_pq = fn ->
         recursive(%{
-          P: fn recur -> closed_map(items: {recur.(:Q), false}) |> bare_union(atom([nil])) end,
-          Q: fn recur -> tuple([integer(), recur.(:P)]) |> bare_union(atom([nil])) end
+          P: {:or, [{:closed_map, items: {{:var, :Q}, false}}, atom([nil])]},
+          Q: {:or, [{:tuple, [integer(), {:var, :P}]}, atom([nil])]}
         })
         |> Map.fetch!(:P)
         |> unfold()
@@ -1163,7 +1443,7 @@ defmodule Module.Types.RecursiveTest do
       # recursion through a list of maps: E = list(%{next: E} | nil)
       build_e = fn ->
         recursive(%{
-          E: fn recur -> list(bare_union(closed_map(next: {recur.(:E), false}), atom([nil]))) end
+          E: {:list, {:or, [{:closed_map, next: {{:var, :E}, false}}, atom([nil])]}}
         })
         |> Map.fetch!(:E)
         |> unfold()
@@ -1178,19 +1458,17 @@ defmodule Module.Types.RecursiveTest do
       # json against an alpha-equivalent copy, checked against the bare ops
       build_json = fn ->
         recursive(%{
-          Json: fn recur ->
-            scalar =
-              atom([nil])
-              |> bare_union(boolean())
-              |> bare_union(integer())
-              |> bare_union(float())
-              |> bare_union(binary())
-
-            array = list(recur.(:Json))
-            object = open_map([{to_domain_keys(binary()), recur.(:Json)}])
-
-            scalar |> bare_union(array) |> bare_union(object)
-          end
+          Json:
+            {:or,
+             [
+               atom([nil])
+               |> bare_union(boolean())
+               |> bare_union(integer())
+               |> bare_union(float())
+               |> bare_union(binary()),
+               {:list, {:var, :Json}},
+               {:open_map, [{to_domain_keys(binary()), {:var, :Json}}]}
+             ]}
         })
         |> Map.fetch!(:Json)
         |> unfold()
