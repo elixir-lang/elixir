@@ -1944,8 +1944,10 @@ defmodule Macro do
   the Elixir compiler and therefore compilation tracers will be invoked
   and deprecation warnings will be emitted during the expansion.
 
-  `expand_once/2` performs the expansion just once. Check `expand/2`
-  to perform expansion until the node can no longer be expanded.
+  `expand_once/2` performs one expansion of the root node. Resolving the
+  receiver of a remote macro call or the head of an alias may itself take
+  multiple expansions. See `expand/2` to continue expanding the result
+  until it can no longer be expanded.
 
   ## Examples
 
@@ -2020,7 +2022,7 @@ defmodule Macro do
         {receiver, true}
 
       [head | tail] ->
-        {head, _} = do_expand_once(head, env)
+        head = expand(head, env)
 
         case is_atom(head) do
           true ->
@@ -2086,7 +2088,7 @@ defmodule Macro do
 
   # Expand possible macro require invocation
   defp do_expand_once({{:., _, [left, name]}, meta, args} = original, env) when is_atom(name) do
-    {receiver, _} = do_expand_once(left, env)
+    receiver = expand(left, env)
 
     case is_atom(receiver) do
       false ->
