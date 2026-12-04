@@ -109,6 +109,71 @@ defmodule Code.Formatter.CommentsTest do
       assert_format bad, good, @short_length
     end
 
+    test "on expressions after empty lines" do
+      bad = """
+      :hello
+
+      :world # this is world
+      """
+
+      good = """
+      :hello
+
+      # this is world
+      :world
+      """
+
+      assert_format bad, good
+
+      bad = """
+      def hello do
+        x = 1
+
+
+        y = 2 # this is y
+        x |> foo() # this is foo
+        bar(y) # this is bar
+
+        y # this is y again
+      end
+      """
+
+      good = """
+      def hello do
+        x = 1
+
+        # this is y
+        y = 2
+        # this is foo
+        x |> foo()
+        # this is bar
+        bar(y)
+
+        # this is y again
+        y
+      end
+      """
+
+      assert_format bad, good
+
+      bad = """
+      :hello
+      # before world
+
+      :world # this is world
+      """
+
+      good = """
+      :hello
+      # before world
+
+      # this is world
+      :world
+      """
+
+      assert_format bad, good
+    end
+
     test "empty comment" do
       assert_same """
       #
@@ -166,6 +231,31 @@ defmodule Code.Formatter.CommentsTest do
 
       @attr 1
       """
+    end
+
+    test "with end-of-line comments after empty lines" do
+      bad = """
+      defmodule Sample do
+        @attr1 1 # Comment 1
+        @attr2 2 # Comment 2
+
+        @attr3 3 # Comment 3
+      end
+      """
+
+      good = """
+      defmodule Sample do
+        # Comment 1
+        @attr1 1
+        # Comment 2
+        @attr2 2
+
+        # Comment 3
+        @attr3 3
+      end
+      """
+
+      assert_format bad, good
     end
 
     test "with too many new lines" do

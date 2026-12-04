@@ -269,12 +269,11 @@ defmodule Code.Formatter do
     {next_eol_count, comments, doc}
   end
 
+  # An end-of-line comment moved before its expression keeps its
+  # previous_eol_count of 0, so add_previous_to_acc/2 keeps the
+  # newlines that were before the expression
   defp format_comment(%{previous_eol_count: 0} = comment, :leading, []) do
-    format_comment(%{comment | previous_eol_count: 1, next_eol_count: 1})
-  end
-
-  defp format_comment(%{previous_eol_count: 0} = comment, :leading, _comments) do
-    format_comment(%{comment | previous_eol_count: 1})
+    format_comment(%{comment | next_eol_count: 1})
   end
 
   defp format_comment(comment, _position, _comments), do: format_comment(comment)
@@ -2263,6 +2262,9 @@ defmodule Code.Formatter do
       [{doc, @empty, next} | add_previous_to_acc(acc, previous)]
     end)
   end
+
+  defp add_previous_to_acc([{doc, next_line, newlines} | acc], 0),
+    do: [{doc, next_line, max(newlines, 1)} | acc]
 
   defp add_previous_to_acc([{doc, next_line, _newlines} | acc], previous),
     do: [{doc, next_line, previous} | acc]
