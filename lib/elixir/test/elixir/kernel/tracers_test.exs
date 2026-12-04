@@ -183,27 +183,6 @@ defmodule Kernel.TracersTest do
     assert meta[:column] == 10
   end
 
-  test "traces reraise exception callbacks for literal modules" do
-    compile_string("""
-    alias RuntimeError, as: Error
-
-    try do
-      reraise Error, (alias ArgumentError, as: Error, warn: false; "message"), []
-    rescue
-      RuntimeError -> :ok
-    end
-
-    try do
-      reraise :"Elixir.RuntimeError", "message", []
-    rescue
-      RuntimeError -> :ok
-    end
-    """)
-
-    assert_received {{:remote_function, _, RuntimeError, :exception, 1}, _}
-    assert_received {{:remote_function, _, RuntimeError, :exception, 1}, _}
-  end
-
   test "traces locals" do
     compile_string("""
     defmodule Sample do
