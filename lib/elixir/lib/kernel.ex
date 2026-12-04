@@ -2301,6 +2301,7 @@ defmodule Kernel do
   Raises an exception preserving a previous stacktrace.
 
   Works like `raise/1` but does not generate a new stacktrace.
+  Both arguments are evaluated before the exception is built.
 
   Note that `__STACKTRACE__` can be used inside catch/rescue
   to retrieve the current stacktrace.
@@ -2319,26 +2320,19 @@ defmodule Kernel do
   defmacro reraise(message, stacktrace) do
     # Try to figure out the type at compilation time
     # to avoid dead code and make Dialyzer happy.
-    case Macro.expand(message, __CALLER__) do
-      message when is_binary(message) ->
-        quote do
-          :erlang.raise(:error, RuntimeError.exception(unquote(message)), unquote(stacktrace))
-        end
+    message = Macro.expand(message, __CALLER__)
 
-      {:<<>>, _, _} = message ->
-        quote do
-          :erlang.raise(:error, RuntimeError.exception(unquote(message)), unquote(stacktrace))
-        end
+    exception =
+      case message do
+        message when is_binary(message) -> quote(do: RuntimeError.exception(message))
+        {:<<>>, _, _} -> quote(do: RuntimeError.exception(message))
+        alias when is_atom(alias) -> quote(do: unquote(alias).exception([]))
+        _ -> quote(do: Kernel.Utils.raise(message))
+      end
 
-      alias when is_atom(alias) ->
-        quote do
-          :erlang.raise(:error, unquote(alias).exception([]), unquote(stacktrace))
-        end
-
-      message ->
-        quote do
-          :erlang.raise(:error, Kernel.Utils.raise(unquote(message)), unquote(stacktrace))
-        end
+    quote do
+      {message, stacktrace} = {unquote(message), unquote(stacktrace)}
+      :erlang.raise(:error, unquote(exception), stacktrace)
     end
   end
 
@@ -2359,12 +2353,29 @@ defmodule Kernel do
 
   """
   defmacro reraise(exception, attributes, stacktrace) do
-    quote do
-      :erlang.raise(
-        :error,
-        unquote(exception).exception(unquote(attributes)),
-        unquote(stacktrace)
-      )
+    exception =
+      case exception do
+        {form, _, _} when form == :__aliases__ or form == :__MODULE__ ->
+          Macro.expand_literals(exception, __CALLER__)
+
+        _ ->
+          exception
+      end
+
+    case exception do
+      exception when is_atom(exception) ->
+        quote do
+          {attributes, stacktrace} = {unquote(attributes), unquote(stacktrace)}
+          :erlang.raise(:error, unquote(exception).exception(attributes), stacktrace)
+        end
+
+      exception ->
+        quote do
+          {exception, attributes, stacktrace} =
+            {unquote(exception), unquote(attributes), unquote(stacktrace)}
+
+          :erlang.raise(:error, exception.exception(attributes), stacktrace)
+        end
     end
   end
 
