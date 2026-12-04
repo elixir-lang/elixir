@@ -2068,7 +2068,7 @@ defmodule Macro do
         {expander.(Keyword.take(meta, [:generated]), args), true}
 
       {:function, Kernel, op} when op in [:+, :-] and arity == 1 ->
-        case expand_once(hd(args), env) do
+        case expand(hd(args), env) do
           integer when is_integer(integer) -> {apply(Kernel, op, [integer]), true}
           _ -> {original, false}
         end

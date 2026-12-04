@@ -17,6 +17,9 @@ defmodule Macro.ExternalTest do
   defmacro oror(left, right) do
     quote(do: unquote(left) || unquote(right))
   end
+
+  defmacro chained_integer(), do: quote(do: Macro.ExternalTest.integer())
+  defmacro integer(), do: 7
 end
 
 defmodule CustomIf do
@@ -212,6 +215,16 @@ defmodule MacroTest do
   describe "expand_once/2" do
     test "with external macro" do
       assert {:||, _, [1, false]} = Macro.expand_once(quote(do: oror(1, false)), __ENV__)
+    end
+
+    test "folds unary operators on an operand that expands to an integer" do
+      for {quoted, expected} <- [
+            {quote(do: +chained_integer()), 7},
+            {quote(do: -chained_integer()), -7}
+          ] do
+        assert Macro.expand_once(quoted, __ENV__) == expected
+        assert Macro.expand(quoted, __ENV__) == expected
+      end
     end
 
     test "with raw atom" do
