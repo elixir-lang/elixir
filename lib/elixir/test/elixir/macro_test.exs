@@ -217,6 +217,7 @@ defmodule MacroTest do
     defmacro receiver(), do: quote(do: MacroTest.ExpansionReceiver)
     defmacro chained_receiver(), do: quote(do: MacroTest.ExpansionReceiver.receiver())
     defmacro atom_receiver(), do: __MODULE__
+    defmacro integer(), do: 7
     defmacro wrap(arg), do: quote(do: {:expanded, unquote(arg)})
     defmacro next(arg), do: quote(do: MacroTest.ExpansionReceiver.wrap(unquote(arg)))
   end
@@ -436,29 +437,38 @@ defmodule MacroTest do
     assert expand_and_clean(quote(do: oror(1, false)), __ENV__) == quoted
   end
 
-  test "expand/2 and expand_once/2 fully expand remote macro receivers" do
+  test "expand/2 fully expands remote macro receivers" do
     require ExpansionReceiver, warn: false
 
-    for receiver <- [:receiver, :chained_receiver, :atom_receiver] do
+    for receiver <- [:receiver, :chained_receiver] do
       quoted = quote do: ExpansionReceiver.unquote(receiver)().wrap(oror(1, false))
       expected = {:expanded, quote(do: oror(1, false))}
 
       assert Macro.expand(quoted, __ENV__) == expected
-      assert Macro.expand_once(quoted, __ENV__) == expected
+      assert Macro.expand_once(quoted, __ENV__) == quoted
     end
+
+    quoted = quote(do: ExpansionReceiver.atom_receiver().wrap(oror(1, false)))
+    expected = {:expanded, quote(do: oror(1, false))}
+    assert Macro.expand(quoted, __ENV__) == expected
+    assert Macro.expand_once(quoted, __ENV__) == expected
   end
 
-  test "expand/2 and expand_once/2 fully expand alias heads" do
+  test "expand/2 fully expands alias heads" do
     require ExpansionReceiver, warn: false
     require ExpansionReceiver.Nested, warn: false
 
     quoted = quote(do: ExpansionReceiver.receiver().Nested)
     assert Macro.expand(quoted, __ENV__) == ExpansionReceiver.Nested
-    assert Macro.expand_once(quoted, __ENV__) == ExpansionReceiver.Nested
+    assert Macro.expand_once(quoted, __ENV__) == quoted
 
     quoted = quote(do: ExpansionReceiver.chained_receiver().Nested.expanded())
     assert Macro.expand(quoted, __ENV__) == :expanded
-    assert Macro.expand_once(quoted, __ENV__) == :expanded
+    assert Macro.expand_once(quoted, __ENV__) == quoted
+
+    quoted = quote(do: ExpansionReceiver.atom_receiver().Nested)
+    assert Macro.expand(quoted, __ENV__) == ExpansionReceiver.Nested
+    assert Macro.expand_once(quoted, __ENV__) == ExpansionReceiver.Nested
   end
 
   test "expansion leaves remote calls unchanged when macro dispatch fails" do
@@ -478,12 +488,22 @@ defmodule MacroTest do
     require ExpansionReceiver, warn: false
 
     argument = quote(do: oror(1, false))
-    quoted = quote do: ExpansionReceiver.chained_receiver().next(unquote(argument))
+    quoted = quote do: ExpansionReceiver.atom_receiver().next(unquote(argument))
 
     assert {{:., _, [{:__aliases__, _, [:MacroTest, :ExpansionReceiver]}, :wrap]}, _, [^argument]} =
              Macro.expand_once(quoted, __ENV__)
 
     assert Macro.expand(quoted, __ENV__) == {:expanded, argument}
+  end
+
+  test "expand/2 only expands a unary operand once" do
+    require ExpansionReceiver, warn: false
+
+    quoted = quote(do: -ExpansionReceiver.receiver().integer())
+    assert Macro.expand(quoted, __ENV__) == quoted
+
+    quoted = quote(do: -ExpansionReceiver.atom_receiver().integer())
+    assert Macro.expand(quoted, __ENV__) == -7
   end
 
   test "expand_literals/2" do

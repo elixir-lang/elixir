@@ -1944,10 +1944,8 @@ defmodule Macro do
   the Elixir compiler and therefore compilation tracers will be invoked
   and deprecation warnings will be emitted during the expansion.
 
-  `expand_once/2` performs one expansion of the root node. Resolving the
-  receiver of a remote macro call or the head of an alias may itself take
-  multiple expansions. See `expand/2` to continue expanding the result
-  until it can no longer be expanded.
+  `expand_once/2` performs the expansion just once. Check `expand/2`
+  to perform expansion until the node can no longer be expanded.
 
   ## Examples
 
@@ -2012,17 +2010,17 @@ defmodule Macro do
   """
   @spec expand_once(input(), Macro.Env.t()) :: output()
   def expand_once(ast, env) do
-    elem(do_expand_once(ast, env), 0)
+    elem(do_expand_once(ast, env, &expand_once/2), 0)
   end
 
-  defp do_expand_once({:__aliases__, meta, list} = alias, env) do
+  defp do_expand_once({:__aliases__, meta, list} = alias, env, expand_module) do
     case :elixir_aliases.expand_or_concat(meta, list, env, true) do
       receiver when is_atom(receiver) ->
         :elixir_env.trace({:alias_reference, meta, receiver}, env)
         {receiver, true}
 
       [head | tail] ->
-        head = expand(head, env)
+        head = expand_module.(head, env)
 
         case is_atom(head) do
           true ->
@@ -2037,17 +2035,23 @@ defmodule Macro do
   end
 
   # Expand compilation environment macros
-  defp do_expand_once({:__MODULE__, _, atom}, env) when is_atom(atom), do: {env.module, true}
+  defp do_expand_once({:__MODULE__, _, atom}, env, _expand_module) when is_atom(atom),
+    do: {env.module, true}
 
-  defp do_expand_once({:__DIR__, _, atom}, env) when is_atom(atom),
+  defp do_expand_once({:__DIR__, _, atom}, env, _expand_module) when is_atom(atom),
     do: {:filename.dirname(env.file), true}
 
-  defp do_expand_once({:__ENV__, _, atom}, env) when is_atom(atom) and env.context != :match do
+  defp do_expand_once({:__ENV__, _, atom}, env, _expand_module)
+       when is_atom(atom) and env.context != :match do
     env = update_in(env.versioned_vars, &maybe_escape_map/1)
     {maybe_escape_map(env), true}
   end
 
-  defp do_expand_once({{:., _, [{:__ENV__, _, atom}, field]}, _, []} = original, env)
+  defp do_expand_once(
+         {{:., _, [{:__ENV__, _, atom}, field]}, _, []} = original,
+         env,
+         _expand_module
+       )
        when is_atom(atom) and is_atom(field) and env.context != :match do
     case Map.fetch(env, field) do
       {:ok, value} -> {maybe_escape_map(value), true}
@@ -2055,12 +2059,12 @@ defmodule Macro do
     end
   end
 
-  defp do_expand_once({name, meta, context} = original, _env)
+  defp do_expand_once({name, meta, context} = original, _env, _expand_module)
        when is_atom(name) and is_list(meta) and is_atom(context) do
     {original, false}
   end
 
-  defp do_expand_once({name, meta, args} = original, env)
+  defp do_expand_once({name, meta, args} = original, env, _expand_module)
        when is_atom(name) and is_list(args) and is_list(meta) do
     arity = length(args)
 
@@ -2087,8 +2091,9 @@ defmodule Macro do
   end
 
   # Expand possible macro require invocation
-  defp do_expand_once({{:., _, [left, name]}, meta, args} = original, env) when is_atom(name) do
-    receiver = expand(left, env)
+  defp do_expand_once({{:., _, [left, name]}, meta, args} = original, env, expand_module)
+       when is_atom(name) do
+    receiver = expand_module.(left, env)
 
     case is_atom(receiver) do
       false ->
@@ -2107,7 +2112,7 @@ defmodule Macro do
   end
 
   # Anything else is just returned
-  defp do_expand_once(other, _env), do: {other, false}
+  defp do_expand_once(other, _env, _expand_module), do: {other, false}
 
   defp maybe_escape_map(map) when is_map(map), do: {:%{}, [], Map.to_list(map)}
   defp maybe_escape_map(other), do: other
@@ -2348,8 +2353,9 @@ defmodule Macro do
   Note this function does not traverse the AST, only the root
   node is expanded.
 
-  This function uses `expand_once/2` under the hood. Check
-  it out for more information and examples.
+  To expand the root node, this function may repeatedly expand the receiver
+  of a remote macro call or the head of an alias. See `expand_once/2` for
+  examples of the kinds of nodes that can be expanded.
   """
   @spec expand(input(), Macro.Env.t()) :: output()
   def expand(ast, env) do
@@ -2357,7 +2363,7 @@ defmodule Macro do
   end
 
   defp expand_until({ast, true}, env) do
-    expand_until(do_expand_once(ast, env), env)
+    expand_until(do_expand_once(ast, env, &expand/2), env)
   end
 
   defp expand_until({ast, false}, _env) do
