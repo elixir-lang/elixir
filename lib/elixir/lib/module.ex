@@ -1888,7 +1888,7 @@ defmodule Module do
 
   defp compile_doc(table, ctx, line, kind, name, arity, args, body, doc, doc_meta, env, impl) do
     key = {doc_key(kind), name, arity}
-    signature = build_signature(args, env)
+    signature = build_signature(args, %{env | tracers: []})
 
     case :ets.lookup(table, key) do
       [] ->
