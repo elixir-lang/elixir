@@ -265,6 +265,29 @@ defmodule Module.Types.DescrTest do
                closed_map(a: {term(), false}, b: {tuple([term(), term()]), false}),
                closed_map(a: {float(), false}, b: {tuple([atom(), binary()]), false})
              ) == closed_map(a: {term(), false}, b: {tuple([term(), term()]), false})
+
+      # Optimization three: leaves in an existing union of leaves are removed
+      # if they are subtypes of the new leaf (such as in a catch-all clause)
+      # and the new leaf is not added if it is a subtype of one of them.
+      union =
+        for key <- [:a, :b, :c], reduce: none() do
+          acc -> opt_union(acc, closed_map(a: {atom([key]), false}, b: {atom([key]), false}))
+        end
+
+      assert opt_union(union, closed_map(a: {atom([:a]), false}, b: {term(), false})) ==
+               opt_union(
+                 closed_map(a: {atom([:a]), false}, b: {term(), false}),
+                 opt_union(
+                   closed_map(a: {atom([:b]), false}, b: {atom([:b]), false}),
+                   closed_map(a: {atom([:c]), false}, b: {atom([:c]), false})
+                 )
+               )
+
+      assert opt_union(union, closed_map(a: {term(), false}, b: {term(), false})) ==
+               closed_map(a: {term(), false}, b: {term(), false})
+
+      assert opt_union(union, closed_map(a: {atom([:a]), false}, b: {atom([:a]), false})) ==
+               union
     end
 
     test "optimizations (tuples)" do

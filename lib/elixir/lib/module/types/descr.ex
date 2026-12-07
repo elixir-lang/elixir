@@ -5697,6 +5697,15 @@ defmodule Module.Types.Descr do
     (not optional1? or optional2?) and subtype?(value1, value2)
   end
 
+  # A cheaper version of field_subtype?/2 which only returns true when the
+  # second field is term(). It is used when unioning a leaf into a union of
+  # leaves (see opt_map_union_leaf/2), where the leaf is compared against
+  # each of them and most comparisons fail, so computing actual subtyping
+  # would be expensive.
+  defp field_term_subtype?(_, {:term, true}), do: true
+  defp field_term_subtype?({_, optional?}, {:term, false}), do: not optional?
+  defp field_term_subtype?(_, _), do: false
+
   defp field_disjoint?({value1, optional1?}, {value2, optional2?}) do
     (not optional1? or not optional2?) and disjoint?(value1, value2)
   end
@@ -7319,6 +7328,33 @@ defmodule Module.Types.Descr do
 
   defp bdd_closed_leaf_intersection(bdd, leaf, _intersection), do: bdd_intersection(bdd, leaf)
 
+  # Unions a leaf into a BDD which is a union of leaves, such as `a or b or c`,
+  # by walking down the union. `union` receives each literal and the leaf and
+  # returns the literal if the leaf is a subtype of it (so the union is kept as is),
+  # the leaf if the literal is a subtype of the leaf (so the literal is removed),
+  # or nil. Nodes are only rebuilt if their union changed.
+  defp bdd_union_leaf({_, lit, :bdd_top, u, :bdd_bot} = bdd, leaf, union) do
+    case union.(lit, leaf) do
+      nil ->
+        case bdd_union_leaf(u, leaf, union) do
+          ^u -> bdd
+          new_u when lit < leaf -> bdd_node_new(lit, :bdd_top, new_u, :bdd_bot)
+          new_u -> bdd_union(lit, new_u)
+        end
+
+      ^lit ->
+        bdd
+
+      ^leaf ->
+        bdd_union_leaf(u, leaf, union)
+    end
+  end
+
+  defp bdd_union_leaf(bdd_leaf(_, _) = lit, leaf, union),
+    do: union.(lit, leaf) || bdd_union(lit, leaf)
+
+  defp bdd_union_leaf(bdd, leaf, _union), do: bdd_union(bdd, leaf)
+
   # {lit, c, u, d} = (lit and c) or u or (not lit and d),
   # so its negation is ((lit and not c) or (not lit and not d)) and not u.
   def bdd_negation(:bdd_top), do: :bdd_bot
@@ -7782,7 +7818,40 @@ defmodule Module.Types.Descr do
     end
   end
 
+  defp opt_map_union(bdd_leaf(_, _) = leaf, {_, _, _, _, _} = bdd, _seen),
+    do: bdd_union_leaf(bdd, leaf, &opt_map_union_leaf/2)
+
+  defp opt_map_union({_, _, _, _, _} = bdd, bdd_leaf(_, _) = leaf, _seen),
+    do: bdd_union_leaf(bdd, leaf, &opt_map_union_leaf/2)
+
   defp opt_map_union(bdd1, bdd2, _seen), do: map_union(bdd1, bdd2)
+
+  # Returns the leaf which is a supertype of the other, if any (see bdd_union_leaf/3).
+  # This matters for the domain of functions with many clauses, where a catch-all
+  # clause makes the previous ones redundant. Fields are compared with the cheaper
+  # field_term_subtype?/2.
+  defp opt_map_union_leaf(bdd_leaf(tag1, fields1) = bdd1, bdd_leaf(tag2, fields2) = bdd2)
+       when is_atom(tag1) and is_atom(tag2) do
+    case opt_map_union_strategy(fields1, fields2, tag1, tag2, :all_equal, &field_term_subtype?/2) do
+      {:one_key_difference, _key, v1, v2} ->
+        cond do
+          field_term_subtype?(v1, v2) -> bdd2
+          field_term_subtype?(v2, v1) -> bdd1
+          true -> nil
+        end
+
+      :left_subtype_of_right ->
+        bdd2
+
+      :right_subtype_of_left ->
+        bdd1
+
+      :none ->
+        nil
+    end
+  end
+
+  defp opt_map_union_leaf(_, _), do: nil
 
   defp opt_map_union_literal(:open, [], _, _), do: {:open, @fields_new}
   defp opt_map_union_literal(_, _, :open, []), do: {:open, @fields_new}
