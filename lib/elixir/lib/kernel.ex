@@ -4858,7 +4858,7 @@ defmodule Kernel do
   end
 
   defp increasing_compare(var, first, last) do
-    quote do
+    quote generated: true do
       Kernel.and(
         :erlang.>=(unquote(var), unquote(first)),
         :erlang."=<"(unquote(var), unquote(last))
@@ -4867,7 +4867,7 @@ defmodule Kernel do
   end
 
   defp decreasing_compare(var, first, last) do
-    quote do
+    quote generated: true do
       Kernel.and(
         :erlang."=<"(unquote(var), unquote(first)),
         :erlang.>=(unquote(var), unquote(last))
