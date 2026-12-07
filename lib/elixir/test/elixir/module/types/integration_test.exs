@@ -1686,6 +1686,95 @@ defmodule Module.Types.IntegrationTest do
 
       assert_no_warnings(files)
     end
+
+    test "rebinding variables to the result of functions with many clauses on structs" do
+      files = %{
+        "reducer.ex" => ~S"""
+        defmodule Settings do
+          defstruct for i <- 0..43,
+                        do: {:"f#{i}", Enum.at([nil, false, [], %{}, :closed, MapSet.new(), 0], rem(i, 7))}
+        end
+
+        defmodule View do
+          defstruct for i <- 0..19, do: {:"v#{i}", false}
+        end
+
+        defmodule State do
+          defstruct step: :new, settings: %Settings{}, view: %View{}
+        end
+
+        defmodule Reducer do
+          def new, do: %State{step: :persisted}
+
+          for c <- 0..149 do
+            msg = :"m#{c}"
+            a = :"f#{rem(c, 44)}"
+            b = :"f#{rem(c * 7 + 3, 44)}"
+
+            case rem(c, 5) do
+              0 ->
+                def update({unquote(msg), v}, %State{settings: %Settings{unquote(a) => {:open, x, _, _}} = settings} = s, _),
+                  do: {%{s | settings: %{settings | unquote(b) => {v, x}}}, [{:read, unquote(msg)}]}
+
+              1 ->
+                def update({unquote(msg), v}, %State{step: :persisted, settings: %Settings{unquote(a) => nil} = settings} = s, _),
+                  do: {%{s | settings: %{settings | unquote(a) => v, unquote(b) => true}}, []}
+
+              2 ->
+                def update({unquote(msg), v}, %State{settings: %Settings{unquote(a) => x} = settings} = s, _),
+                  do: {%{s | step: :persisted, settings: %{settings | unquote(b) => [v | List.wrap(x)]}}, [{:effect, unquote(c)}]}
+
+              3 ->
+                def update({unquote(msg), v}, %State{step: :new} = s, _),
+                  do: {s, [{:ignored, {unquote(msg), v}, :new}]}
+
+              4 ->
+                def update({unquote(msg), v}, %State{settings: settings} = s, _),
+                  do: {%{s | settings: %{settings | unquote(a) => v}}, []}
+            end
+          end
+
+          def update(msg, %State{step: step} = s, _), do: {s, [{:ignored, msg, step}]}
+        end
+
+        defmodule Driver do
+          def run do
+            s = Reducer.new()
+            {s, _} = Reducer.update({:m0, 0}, s, %{})
+
+            s =
+              case Reducer.update({:m1, 1}, s, %{}) do
+                {%State{} = s, _} -> s
+              end
+
+            s =
+              case Reducer.update({:m1, 1}, s, %{}) do
+                {%State{} = s, _} -> s
+              end
+
+            s =
+              case Reducer.update({:m1, 1}, s, %{}) do
+                {%State{} = s, _} -> s
+              end
+
+            s =
+              case Reducer.update({:m1, 1}, s, %{}) do
+                {%State{} = s, _} -> s
+              end
+
+            s =
+              case Reducer.update({:m1, 1}, s, %{}) do
+                {%State{} = s, _} -> s
+              end
+
+            s
+          end
+        end
+        """
+      }
+
+      assert_no_warnings(files)
+    end
   end
 
   describe "undefined warnings" do
