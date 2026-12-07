@@ -518,7 +518,24 @@ defmodule Kernel.LexicalTrackerTest do
 
       refute URI in compile
       assert URI in exports
-      assert URI in runtime
+      refute URI in runtime
+
+      {{compile, exports, runtime, _}, _binding} =
+        Code.eval_string("""
+        defmodule Kernel.LexicalTrackerTest.StructPatternModule do
+          defmodule Inner do
+            defstruct []
+          end
+
+          def inner?(%__MODULE__.Inner{}), do: true
+          Kernel.LexicalTracker.references(__ENV__.lexical_tracker)
+        end |> elem(3)
+        """)
+
+      inner = Kernel.LexicalTrackerTest.StructPatternModule.Inner
+      refute inner in compile
+      assert inner in exports
+      refute inner in runtime
     end
 
     test "Macro.struct_info! adds an export dependency" do
