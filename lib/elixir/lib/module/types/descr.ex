@@ -7763,7 +7763,7 @@ defmodule Module.Types.Descr do
         map_union(bdd1, bdd2)
 
       {:ok, seen} when is_atom(tag1) and is_atom(tag2) ->
-        case opt_map_union_strategy(fields1, fields2, tag1, tag2, :all_equal) do
+        case opt_map_union_strategy(fields1, fields2, tag1, tag2, :all_equal, &field_subtype?/2) do
           {:one_key_difference, key, v1, v2} ->
             bdd_leaf_new(tag1, fields_store(key, field_opt_union(v1, v2, seen), fields1))
 
@@ -7789,7 +7789,7 @@ defmodule Module.Types.Descr do
 
   defp opt_map_union_literal(tag1, pos1, tag2, pos2)
        when is_atom(tag1) and is_atom(tag2) do
-    case opt_map_union_strategy(pos1, pos2, tag1, tag2, :all_equal) do
+    case opt_map_union_strategy(pos1, pos2, tag1, tag2, :all_equal, &field_subtype?/2) do
       {:one_key_difference, key, v1, v2} ->
         {tag1, fields_store(key, field_opt_union(v1, v2, %{}), pos1)}
 
@@ -7806,7 +7806,7 @@ defmodule Module.Types.Descr do
 
   defp opt_map_union_literal(_, _, _, _), do: nil
 
-  defp opt_map_union_strategy([{k1, _} | t1], [{k2, _} | _] = l2, tag1, tag2, status)
+  defp opt_map_union_strategy([{k1, _} | t1], [{k2, _} | _] = l2, tag1, tag2, status, subtype?)
        when k1 < k2 do
     # Left side has a key the right side does not have,
     # left can only be a subtype if the right side is open.
@@ -7815,22 +7815,22 @@ defmodule Module.Types.Descr do
         :none
 
       :all_equal ->
-        opt_map_union_strategy(t1, l2, tag1, tag2, :left_subtype_of_right)
+        opt_map_union_strategy(t1, l2, tag1, tag2, :left_subtype_of_right, subtype?)
 
       {:one_key_difference, _, p1, p2} ->
-        if field_subtype?(p1, p2),
-          do: opt_map_union_strategy(t1, l2, tag1, tag2, :left_subtype_of_right),
+        if subtype?.(p1, p2),
+          do: opt_map_union_strategy(t1, l2, tag1, tag2, :left_subtype_of_right, subtype?),
           else: :none
 
       :left_subtype_of_right ->
-        opt_map_union_strategy(t1, l2, tag1, tag2, :left_subtype_of_right)
+        opt_map_union_strategy(t1, l2, tag1, tag2, :left_subtype_of_right, subtype?)
 
       _ ->
         :none
     end
   end
 
-  defp opt_map_union_strategy([{k1, _} | _] = l1, [{k2, _} | t2], tag1, tag2, status)
+  defp opt_map_union_strategy([{k1, _} | _] = l1, [{k2, _} | t2], tag1, tag2, status, subtype?)
        when k1 > k2 do
     # Right side has a key the left side does not have,
     # right can only be a subtype if the left side is open.
@@ -7839,62 +7839,69 @@ defmodule Module.Types.Descr do
         :none
 
       :all_equal ->
-        opt_map_union_strategy(l1, t2, tag1, tag2, :right_subtype_of_left)
+        opt_map_union_strategy(l1, t2, tag1, tag2, :right_subtype_of_left, subtype?)
 
       {:one_key_difference, _, p1, p2} ->
-        if field_subtype?(p2, p1),
-          do: opt_map_union_strategy(l1, t2, tag1, tag2, :right_subtype_of_left),
+        if subtype?.(p2, p1),
+          do: opt_map_union_strategy(l1, t2, tag1, tag2, :right_subtype_of_left, subtype?),
           else: :none
 
       :right_subtype_of_left ->
-        opt_map_union_strategy(l1, t2, tag1, tag2, :right_subtype_of_left)
+        opt_map_union_strategy(l1, t2, tag1, tag2, :right_subtype_of_left, subtype?)
 
       _ ->
         :none
     end
   end
 
-  defp opt_map_union_strategy([{_, v} | t1], [{_, v} | t2], tag1, tag2, status) do
+  defp opt_map_union_strategy([{_, v} | t1], [{_, v} | t2], tag1, tag2, status, subtype?) do
     # Same key and same value, nothing changes
-    opt_map_union_strategy(t1, t2, tag1, tag2, status)
+    opt_map_union_strategy(t1, t2, tag1, tag2, status, subtype?)
   end
 
-  defp opt_map_union_strategy([{k1, v1} | t1], [{_, v2} | t2], tag1, tag2, status) do
+  defp opt_map_union_strategy([{k1, v1} | t1], [{_, v2} | t2], tag1, tag2, status, subtype?) do
     # They have the same key but different values
     case status do
       :all_equal ->
         cond do
           # Don't do difference on struct keys
           k1 != :__struct__ and tag1 == tag2 ->
-            opt_map_union_strategy(t1, t2, tag1, tag2, {:one_key_difference, k1, v1, v2})
+            opt_map_union_strategy(
+              t1,
+              t2,
+              tag1,
+              tag2,
+              {:one_key_difference, k1, v1, v2},
+              subtype?
+            )
 
-          field_subtype?(v1, v2) ->
-            opt_map_union_strategy(t1, t2, tag1, tag2, :left_subtype_of_right)
+          subtype?.(v1, v2) ->
+            opt_map_union_strategy(t1, t2, tag1, tag2, :left_subtype_of_right, subtype?)
 
-          field_subtype?(v2, v1) ->
-            opt_map_union_strategy(t1, t2, tag1, tag2, :right_subtype_of_left)
+          subtype?.(v2, v1) ->
+            opt_map_union_strategy(t1, t2, tag1, tag2, :right_subtype_of_left, subtype?)
 
           true ->
             :none
         end
 
       :left_subtype_of_right ->
-        if field_subtype?(v1, v2),
-          do: opt_map_union_strategy(t1, t2, tag1, tag2, status),
+        if subtype?.(v1, v2),
+          do: opt_map_union_strategy(t1, t2, tag1, tag2, status, subtype?),
           else: :none
 
       :right_subtype_of_left ->
-        if field_subtype?(v2, v1),
-          do: opt_map_union_strategy(t1, t2, tag1, tag2, status),
+        if subtype?.(v2, v1),
+          do: opt_map_union_strategy(t1, t2, tag1, tag2, status, subtype?),
           else: :none
 
       {:one_key_difference, _key, p1, p2} ->
         cond do
-          field_subtype?(p1, p2) and field_subtype?(v1, v2) ->
-            opt_map_union_strategy(t1, t2, tag1, tag2, :left_subtype_of_right)
+          subtype?.(p1, p2) and subtype?.(v1, v2) ->
+            opt_map_union_strategy(t1, t2, tag1, tag2, :left_subtype_of_right, subtype?)
 
-          field_subtype?(p2, p1) and field_subtype?(v2, v1) ->
-            opt_map_union_strategy(t1, t2, tag1, tag2, :right_subtype_of_left)
+          subtype?.(p2, p1) and subtype?.(v2, v1) ->
+            opt_map_union_strategy(t1, t2, tag1, tag2, :right_subtype_of_left, subtype?)
 
           true ->
             :none
@@ -7905,7 +7912,7 @@ defmodule Module.Types.Descr do
     end
   end
 
-  defp opt_map_union_strategy([], [], tag1, tag2, status) do
+  defp opt_map_union_strategy([], [], tag1, tag2, status, _subtype?) do
     case status do
       # Same fields, so the open map (if any) is the supertype
       :all_equal when tag1 == :open -> :right_subtype_of_left
@@ -7916,7 +7923,7 @@ defmodule Module.Types.Descr do
     end
   end
 
-  defp opt_map_union_strategy(l1, l2, tag1, tag2, status) do
+  defp opt_map_union_strategy(l1, l2, tag1, tag2, status, subtype?) do
     lhs? = tag2 == :open and l2 == []
     rhs? = tag1 == :open and l1 == []
 
@@ -7929,8 +7936,8 @@ defmodule Module.Types.Descr do
 
       {:one_key_difference, _, p1, p2} ->
         cond do
-          lhs? and field_subtype?(p1, p2) -> :left_subtype_of_right
-          rhs? and field_subtype?(p2, p1) -> :right_subtype_of_left
+          lhs? and subtype?.(p1, p2) -> :left_subtype_of_right
+          rhs? and subtype?.(p2, p1) -> :right_subtype_of_left
           true -> :none
         end
 
