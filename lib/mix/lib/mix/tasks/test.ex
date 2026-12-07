@@ -665,7 +665,7 @@ defmodule Mix.Tasks.Test do
           {test_elixirc_options, opts}
 
         IEx.started?() ->
-          {Keyword.put(test_elixirc_options, :debug_info, true), opts}
+          {Keyword.put(test_elixirc_options, :debug_info, true), Keyword.put(opts, :trace, true)}
 
         true ->
           Mix.shell().error("you must run \"iex -S mix test\" when using -b/--breakpoints")
