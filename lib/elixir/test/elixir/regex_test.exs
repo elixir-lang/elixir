@@ -220,6 +220,11 @@ defmodule RegexTest do
     assert Regex.split(~r",", "") == [""]
     assert Regex.split(~r",", "", trim: true) == []
     assert Regex.split(~r",", "", trim: true, parts: 2) == []
+    assert Regex.split(~r"", "") == ["", ""]
+    assert Regex.split(~r"", "", parts: 1) == [""]
+    assert Regex.split(~r"", "", trim: true) == []
+    assert Regex.split(~r"", "", include_captures: true) == ["", "", ""]
+    assert Regex.split(~r"x*", "") == ["", ""]
 
     assert Regex.split(~r"=", "key=") == ["key", ""]
     assert Regex.split(~r"=", "=value") == ["", "value"]
@@ -235,6 +240,12 @@ defmodule RegexTest do
     assert Regex.split(~r" ", " foo bar baz ", trim: true, parts: 2) == ["foo", "bar baz "]
 
     assert Regex.split(~r/b\K/, "ababab") == ["ab", "ab", "ab", ""]
+
+    # Empty matches right after a match split, consistent with replace/3
+    assert Regex.split(~r/-*/, "a-b") == ["", "a", "", "b", ""]
+    assert Regex.replace(~r/-*/, "a-b", "#") == "#a##b#"
+    assert Regex.split(~r/-*/, "-") == ["", "", ""]
+    assert Regex.replace(~r/-*/, "-", "#") == "##"
   end
 
   test "split/3 with the :on option" do
@@ -280,13 +291,22 @@ defmodule RegexTest do
              ["", "E", "l", "i", "xir"]
 
     assert Regex.split(~r/[Ei]/, "Elixir", include_captures: true, parts: 2, trim: true) ==
-             ["E", "lixir"]
+             ["E", "l", "i", "xir"]
 
     assert Regex.split(~r/[Ei]/, "Elixir", include_captures: true, parts: 3, trim: true) ==
-             ["E", "l", "i", "xir"]
+             ["E", "l", "i", "x", "i", "r"]
+
+    assert Regex.split(~r/-/, "-a-b-c-d", include_captures: true, parts: 3, trim: true) ==
+             ["-", "a", "-", "b", "-", "c-d"]
+
+    assert Regex.split(~r/-*/, "-a--b-c", include_captures: true, parts: 3) ==
+             ["", "-", "", "", "a--b-c"]
 
     assert Regex.split(~r/b\Kc/, "abcabc", include_captures: true) == ["ab", "c", "ab", "c", ""]
     assert Regex.split(~r/(b\K)/, "abab", include_captures: true) == ["ab", "", "ab", "", ""]
+
+    assert Regex.split(~r/-*/, "a-b", include_captures: true) ==
+             ["", "", "a", "-", "", "", "b", "", ""]
 
     assert Regex.split(~r/(b\K)/, "abab", include_captures: true, trim: true) == [
              "ab",

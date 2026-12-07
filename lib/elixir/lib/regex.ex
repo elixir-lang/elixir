@@ -729,14 +729,6 @@ defmodule Regex do
   @spec split(t, String.t(), split_opts) :: [String.t()]
   def split(regex, string, options \\ [])
 
-  def split(%Regex{}, "", opts) do
-    if Keyword.get(opts, :trim, false) do
-      []
-    else
-      [""]
-    end
-  end
-
   def split(%Regex{} = regex, string, opts)
       when is_binary(string) and is_list(opts) do
     on = Keyword.get(opts, :on, :first)
@@ -748,10 +740,10 @@ defmodule Regex do
         include_captures = Keyword.get(opts, :include_captures, false)
         do_split(matches, string, 0, index, trim, include_captures)
 
-      :match ->
-        [string]
+      _ when string == "" ->
+        if Keyword.get(opts, :trim, false), do: [], else: [""]
 
-      :nomatch ->
+      _ ->
         [string]
     end
   end
@@ -778,6 +770,10 @@ defmodule Regex do
   defp do_split([[] | t], string, offset, counter, trim, with_captures),
     do: do_split(t, string, offset, counter, trim, with_captures)
 
+  # Erlang/OTP 27 may report the same empty match twice when using \K
+  defp do_split([match, match | t], string, offset, counter, trim, with_captures),
+    do: do_split([match | t], string, offset, counter, trim, with_captures)
+
   defp do_split([[{pos, length} | h] | t], string, offset, counter, trim, true) do
     new_offset = pos + length
     keep = pos - offset
@@ -785,15 +781,10 @@ defmodule Regex do
     <<_::binary-size(^offset), part::binary-size(^keep), match::binary-size(^length), _::binary>> =
       string
 
-    cond do
-      keep == 0 and (offset != 0 and length == 0) ->
-        do_split([h | t], string, new_offset, counter - 1, trim, true)
-
-      keep == 0 and trim ->
-        [match | do_split([h | t], string, new_offset, counter - 1, trim, true)]
-
-      true ->
-        [part, match | do_split([h | t], string, new_offset, counter - 1, trim, true)]
+    if keep == 0 and trim do
+      [match | do_split([h | t], string, new_offset, counter, trim, true)]
+    else
+      [part, match | do_split([h | t], string, new_offset, counter - 1, trim, true)]
     end
   end
 
@@ -801,7 +792,7 @@ defmodule Regex do
     new_offset = pos + length
     keep = pos - offset
 
-    if keep == 0 and (trim or (offset != 0 and length == 0)) do
+    if keep == 0 and trim do
       do_split([h | t], string, new_offset, counter, trim, false)
     else
       <<_::binary-size(^offset), part::binary-size(^keep), _::binary>> = string
@@ -937,6 +928,11 @@ defmodule Regex do
     length = mpos - pos
     <<untouched::binary-size(^length), rest::binary>> = string
     [untouched | apply_list(whole, rest, mpos, replacement, list)]
+  end
+
+  # Erlang/OTP 27 may report the same empty match twice when using \K
+  defp apply_list(whole, string, pos, replacement, [match, match | tail]) do
+    apply_list(whole, string, pos, replacement, [match | tail])
   end
 
   defp apply_list(whole, string, pos, replacement, [[{pos, length} | _] = head | tail]) do
