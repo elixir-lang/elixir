@@ -6910,6 +6910,17 @@ defmodule Module.Types.Descr do
     end
   end
 
+  # A leaf is a node with a single constrained branch, so it can only be
+  # removed if it is the head literal of an always constrained node or if
+  # it appears in the union of a node with a smaller literal.
+  defp bdd_remove_bdd(bdd_leaf(_, _) = leaf, {_, lit, c, u, _d}) do
+    cond do
+      leaf > lit -> bdd_remove(leaf, u)
+      leaf == lit and c == :bdd_top -> :bdd_bot
+      true -> leaf
+    end
+  end
+
   defp bdd_remove_bdd(bdd, _), do: bdd
 
   def bdd_difference(bdd, bdd), do: :bdd_bot

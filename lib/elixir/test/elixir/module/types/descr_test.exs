@@ -215,6 +215,18 @@ defmodule Module.Types.DescrTest do
       assert equal?(opt_union(dynamic_fun, fun()), fun())
     end
 
+    test "removes leaves already in the union" do
+      # The names below are chosen so the literals are ordered as x1 < y1 < a,
+      # so `a` is stored in the union of `y1 or a` and `a and not x1` is stored
+      # as `{x1, none, none, a}`, where `a` must be removed from its dual node.
+      a = closed_map(a: {integer(), false}, b: {term(), false})
+      x1 = closed_map(a: {integer(), false}, b: {atom([:x1]), false})
+      y1 = closed_map(c: {atom([:y1]), false}, d: {term(), false})
+
+      union = bare_union(y1, a)
+      assert bare_union(bare_difference(a, x1), union) == union
+    end
+
     test "optimizations (maps)" do
       # The tests are checking the actual implementation, not the semantics.
       # This is why we are using structural comparisons.
