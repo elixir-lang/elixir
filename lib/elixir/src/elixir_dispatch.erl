@@ -279,14 +279,38 @@ expand_quoted(Meta, Receiver, Name, Arity, Quoted, S, E) ->
   Next = elixir_module:next_counter(?key(E, module)),
 
   try
-    ToExpand = elixir_quote:linify_with_context_counter(Meta, {Receiver, Next}, Quoted),
-    elixir_expand:expand(ToExpand, S, E)
+    {ToExpand, Vars} = elixir_quote:linify_with_context_counter(Meta, {Receiver, Next}, Quoted),
+    {EExpr, SE, EE} = elixir_expand:expand(ToExpand, S, E),
+    {EExpr, prune_counter_vars(Vars, Next, S, SE), EE}
   catch
     Kind:Reason:Stacktrace ->
       MFA  = {Receiver, elixir_utils:macro_name(Name), Arity+1},
       Info = [{Receiver, Name, Arity, [{file, "expanding macro"}]}, caller(?line(Meta), E)],
       erlang:raise(Kind, Reason, prune_stacktrace(Stacktrace, MFA, Info, error))
   end.
+
+%% Variables defined by the macro itself have the expansion counter
+%% as their context. Once the expansion is done, nothing else can
+%% refer to them (var! removes the counter), so we remove them.
+%% Otherwise they accumulate, for example, in module bodies with
+%% many macro calls and are copied on every __ENV__. Any code that
+%% needs them, such as a nested defmodule or __ENV__, was expanded
+%% as part of the expansion and has already captured them.
+%%
+%% Variables are only added during expansion, so if the map did
+%% not grow, none of them are there.
+prune_counter_vars([_ | _] = Vars, Counter, #elixir_ex{vars={OldRead, _}},
+                   #elixir_ex{vars={Read, Write}} = S) when map_size(Read) > map_size(OldRead) ->
+  Remove = fun(Map) ->
+    lists:foldl(fun(Name, Acc) -> maps:remove({Name, Counter}, Acc) end, Map, Vars)
+  end,
+  PrunedWrite = case Write of
+    false -> false;
+    _ -> Remove(Write)
+  end,
+  S#elixir_ex{vars={Remove(Read), PrunedWrite}};
+prune_counter_vars(_Vars, _Counter, _OldS, S) ->
+  S.
 
 caller(Line, E) ->
   elixir_utils:caller(Line, ?key(E, file), ?key(E, module), ?key(E, function)).

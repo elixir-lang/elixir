@@ -549,7 +549,7 @@ expand_callback(Line, M, F, Args, Acc, Fun) ->
 
       try
         Counter = next_counter(?key(E, module)),
-        Linified = elixir_quote:linify_with_context_counter(Meta, {M, Counter}, Quoted),
+        {Linified, _Vars} = elixir_quote:linify_with_context_counter(Meta, {M, Counter}, Quoted),
         {_Value, _Binding, EF} = elixir:eval_forms(Linified, [], E),
         EF
       catch

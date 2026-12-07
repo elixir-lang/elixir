@@ -46,6 +46,13 @@ defmodule Kernel.MacrosTest.Nested do
        end).(unquote(expr))
     end
   end
+
+  defmacro define_var(value) do
+    quote do
+      x = unquote(value)
+      _ = x
+    end
+  end
 end
 
 defmodule Kernel.MacrosTest do
@@ -153,5 +160,10 @@ defmodule Kernel.MacrosTest do
   test "do not collide on empty variable name", config do
     import Kernel.MacrosTest.Nested
     assert wrap_empty_var(config) == [config]
+  end
+
+  test "variables defined by macros are removed once the expansion is done" do
+    Nested.define_var(1)
+    assert Enum.all?(Map.keys(__ENV__.versioned_vars), fn {_, context} -> is_atom(context) end)
   end
 end
