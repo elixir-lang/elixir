@@ -14,7 +14,7 @@
 -include("elixir.hrl").
 -define(defs(Kind), Kind == def; Kind == defp; Kind == defmacro; Kind == defmacrop; Kind == '@').
 -define(lexical(Kind), Kind == import; Kind == alias; Kind == require).
--compile({inline, [keyfind/2, keystore/3, keydelete/2, keynew/3, do_tuple_linify/6]}).
+-compile({inline, [keyfind/2, keystore/3, keydelete/2, keynew/3, do_tuple_linify/7]}).
 
 -record(elixir_quote, {
   line=false,
@@ -91,9 +91,13 @@ linify(Line, Key, Exprs) when is_integer(Line) ->
         end
     end,
 
-  do_linify(Fun, Exprs, nil, false).
+  {Linified, []} = do_linify(Fun, Exprs, nil, false, []),
+  Linified.
 
 %% Same as linify but also considers the context counter and generated.
+%% Returns the linified expression and the names of the variables
+%% that received the counter, which are the variables defined by the
+%% expansion itself.
 linify_with_context_counter(ContextMeta, Var, Exprs) when is_list(ContextMeta) ->
   Line = ?line(ContextMeta),
 
@@ -104,53 +108,58 @@ linify_with_context_counter(ContextMeta, Var, Exprs) when is_list(ContextMeta) -
     true -> fun(Meta) -> keynew(line, Meta, Line) end
   end,
 
-  do_linify(Fun, Exprs, Var, Generated).
+  do_linify(Fun, Exprs, Var, Generated, []).
 
-do_linify(Fun, {quote, Meta, [_ | _] = Args}, {Receiver, Counter} = Var, Gen)
+do_linify(Fun, {quote, Meta, [_ | _] = Args}, {Receiver, Counter} = Var, Gen, Acc)
     when is_list(Meta) ->
   NewMeta =
     case keyfind(context, Meta) == {context, Receiver} of
       true -> keynew(counter, Meta, Counter);
       false -> Meta
     end,
-  do_tuple_linify(Fun, NewMeta, quote, Args, Var, Gen);
+  do_tuple_linify(Fun, NewMeta, quote, Args, Var, Gen, Acc);
 
-do_linify(Fun, {Left, Meta, Receiver}, {Receiver, Counter} = Var, Gen)
+do_linify(Fun, {Left, Meta, Receiver}, {Receiver, Counter} = Var, Gen, Acc)
     when is_atom(Left), is_list(Meta), Left /= '_' ->
-  do_tuple_linify(Fun, keynew(counter, Meta, Counter), Left, Receiver, Var, Gen);
+  case lists:keymember(counter, 1, Meta) of
+    true -> do_tuple_linify(Fun, Meta, Left, Receiver, Var, Gen, Acc);
+    false -> do_tuple_linify(Fun, [{counter, Counter} | Meta], Left, Receiver, Var, Gen, [Left | Acc])
+  end;
 
 %% Only nodes that come from a quote receive the expansion counter.
 %% Quoted lexical directives carry a context and quoted aliases carry
 %% the alias annotation. Caller nodes spliced via unquote have neither.
-do_linify(Fun, {Lexical, Meta, [_ | _] = Args}, {_, Counter} = Var, Gen)
+do_linify(Fun, {Lexical, Meta, [_ | _] = Args}, {_, Counter} = Var, Gen, Acc)
     when ?lexical(Lexical) ->
   NewMeta =
     case lists:keymember(context, 1, Meta) of
       true -> keynew(counter, Meta, Counter);
       false -> Meta
     end,
-  do_tuple_linify(Fun, NewMeta, Lexical, Args, Var, Gen);
+  do_tuple_linify(Fun, NewMeta, Lexical, Args, Var, Gen, Acc);
 
-do_linify(Fun, {'__aliases__', Meta, [_ | _] = Args}, {_, Counter} = Var, Gen) ->
+do_linify(Fun, {'__aliases__', Meta, [_ | _] = Args}, {_, Counter} = Var, Gen, Acc) ->
   NewMeta =
     case lists:keymember(alias, 1, Meta) of
       true -> keynew(counter, Meta, Counter);
       false -> Meta
     end,
-  do_tuple_linify(Fun, NewMeta, '__aliases__', Args, Var, Gen);
+  do_tuple_linify(Fun, NewMeta, '__aliases__', Args, Var, Gen, Acc);
 
-do_linify(Fun, {Left, Meta, Right}, Var, Gen) when is_list(Meta) ->
-  do_tuple_linify(Fun, Meta, Left, Right, Var, Gen);
+do_linify(Fun, {Left, Meta, Right}, Var, Gen, Acc) when is_list(Meta) ->
+  do_tuple_linify(Fun, Meta, Left, Right, Var, Gen, Acc);
 
-do_linify(Fun, {Left, Right}, Var, Gen) ->
-  {do_linify(Fun, Left, Var, Gen), do_linify(Fun, Right, Var, Gen)};
+do_linify(Fun, {Left, Right}, Var, Gen, Acc) ->
+  {NewLeft, LeftAcc} = do_linify(Fun, Left, Var, Gen, Acc),
+  {NewRight, RightAcc} = do_linify(Fun, Right, Var, Gen, LeftAcc),
+  {{NewLeft, NewRight}, RightAcc};
 
-do_linify(Fun, List, Var, Gen) when is_list(List) ->
-  [do_linify(Fun, X, Var, Gen) || X <- List];
+do_linify(Fun, List, Var, Gen, Acc) when is_list(List) ->
+  lists:mapfoldl(fun(X, XAcc) -> do_linify(Fun, X, Var, Gen, XAcc) end, Acc, List);
 
-do_linify(_, Else, _, _Gen) -> Else.
+do_linify(_, Else, _, _Gen, Acc) -> {Else, Acc}.
 
-do_tuple_linify(Fun, Meta, Left, Right, Var, Gen) ->
+do_tuple_linify(Fun, Meta, Left, Right, Var, Gen, Acc) ->
   {NewMeta, NewGen} =
     case keyfind(stop_generated, Meta) of
       {stop_generated, true} -> {keydelete(stop_generated, Meta), false};
@@ -158,7 +167,9 @@ do_tuple_linify(Fun, Meta, Left, Right, Var, Gen) ->
       _ -> {Meta, Gen}
     end,
 
-  {do_linify(Fun, Left, Var, NewGen), Fun(NewMeta), do_linify(Fun, Right, Var, NewGen)}.
+  {NewLeft, LeftAcc} = do_linify(Fun, Left, Var, NewGen, Acc),
+  {NewRight, RightAcc} = do_linify(Fun, Right, Var, NewGen, LeftAcc),
+  {{NewLeft, Fun(NewMeta), NewRight}, RightAcc}.
 
 %% Escaping
 
