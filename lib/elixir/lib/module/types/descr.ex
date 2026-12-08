@@ -2028,10 +2028,15 @@ defmodule Module.Types.Descr do
   # When the arguments are within the domain, this is the standard
   # application operator. When the arguments escape the domain, the
   # result is term() (see aux_apply/4).
-  defp fun_apply_static(arguments, arrows) do
+  defp fun_apply_static(arguments, arrows), do: fun_apply_static(arguments, arrows, %{})
+
+  # Emptiness checks inside function application keep the coinductive
+  # assumptions in `seen`, so applications computed while checking the
+  # emptiness of recursive function types terminate.
+  defp fun_apply_static(arguments, arrows, seen) do
     :lists.foldl(
       fn intersection_of_arrows, acc ->
-        aux_apply(acc, [arguments], term(), intersection_of_arrows)
+        aux_apply(acc, [arguments], term(), intersection_of_arrows, seen)
       end,
       none(),
       arrows
@@ -2040,12 +2045,12 @@ defmodule Module.Types.Descr do
 
   # A fast way to do function application when the arguments of the function are disjoint.
   # Just build the union of all the return types of arrows that match the input.
-  defp apply_disjoint(input_arguments, arrows) do
+  defp apply_disjoint(input_arguments, arrows, seen) do
     type_input = args_to_domain(input_arguments)
 
     :lists.foldl(
       fn bdd_leaf(args, ret), acc_return ->
-        if empty?(bare_intersection(args_to_domain(args), type_input)),
+        if empty_seen?(bare_intersection(args_to_domain(args), type_input), seen),
           do: acc_return,
           else: bare_union(acc_return, ret)
       end,
@@ -2079,24 +2084,32 @@ defmodule Module.Types.Descr do
   # For more details, see Definitions 2.20 or 6.11 in https://vlanvin.fr/papers/thesis.pdf
   # For the escape case, see Section 13.2 of
   # https://gldubc.github.io/assets/duboc-phd-thesis-typing-elixir.pdf
-  defp aux_apply(result, _products, rets_reached, []) do
-    if subtype?(rets_reached, result), do: result, else: bare_union(result, rets_reached)
+  defp aux_apply(result, _products, rets_reached, [], seen) do
+    if apply_subtype?(rets_reached, result, seen),
+      do: result,
+      else: bare_union(result, rets_reached)
   end
 
-  defp aux_apply(result, products, returns_reached, [bdd_leaf(args, ret) | arrow_intersections]) do
+  defp aux_apply(
+         result,
+         products,
+         returns_reached,
+         [bdd_leaf(args, ret) | arrow_intersections],
+         seen
+       ) do
     # Calculate the part of the input not covered by this arrow's domain
-    case args_difference(products, args, [], true) do
+    case args_difference(products, args, [], true, seen) do
       # If the input is disjoint from this arrow's domain, the arrow does not apply.
       # Refining the return type would only compute a subset of the result obtained
       # by skipping the arrow (as the input stays the same), so we skip it. Without
       # this check, each disjoint arrow doubles the number of paths explored.
       :disjoint ->
-        aux_apply(result, products, returns_reached, arrow_intersections)
+        aux_apply(result, products, returns_reached, arrow_intersections, seen)
 
       # The input is fully covered by the arrow's domain, so we only refine the return.
       [] ->
         ret_refine = bare_intersection(returns_reached, ret)
-        aux_apply(result, products, ret_refine, arrow_intersections)
+        aux_apply(result, products, ret_refine, arrow_intersections, seen)
 
       uncovered ->
         # Phase 1: Domain partitioning
@@ -2106,7 +2119,7 @@ defmodule Module.Types.Descr do
         #
         # e.g. (integer()->atom()) and (float()->pid()) when applied to number() should unite
         # both atoms and pids in the result.
-        result = aux_apply(result, uncovered, returns_reached, arrow_intersections)
+        result = aux_apply(result, uncovered, returns_reached, arrow_intersections, seen)
 
         # 2. Return type refinement
         # The result type is also refined (intersected) in the sense that, if several arrows match
@@ -2119,44 +2132,66 @@ defmodule Module.Types.Descr do
 
         # All results from this branch are subsets of ret_refine,
         # so there is nothing to add if it is already in the result.
-        if subtype?(ret_refine, result),
+        if apply_subtype?(ret_refine, result, seen),
           do: result,
-          else: aux_apply(result, products, ret_refine, arrow_intersections)
+          else: aux_apply(result, products, ret_refine, arrow_intersections, seen)
     end
   end
 
   # Returns :disjoint if all products are disjoint from the arguments,
   # otherwise the list of disjoint products not covered by them.
-  defp args_difference([product | products], args, acc, disjoint?) do
+  defp args_difference([product | products], args, acc, disjoint?, seen) do
     # Same as tuples, we compute all meets upfront, as they tell us
     # if the product is disjoint before computing any difference.
-    case tuple_elements_meets(product, args, [], %{}) do
+    case tuple_elements_meets(product, args, [], seen) do
       :disjoint ->
-        args_difference(products, args, [product | acc], disjoint?)
+        args_difference(products, args, [product | acc], disjoint?, seen)
 
       meets ->
-        acc = product_difference(product, args, meets, [], acc)
-        args_difference(products, args, acc, false)
+        acc = product_difference(product, args, meets, [], acc, seen)
+        args_difference(products, args, acc, false, seen)
     end
   end
 
-  defp args_difference([], _args, _acc, true), do: :disjoint
-  defp args_difference([], _args, acc, false), do: acc
+  defp args_difference([], _args, _acc, true, _seen), do: :disjoint
+  defp args_difference([], _args, acc, false, _seen), do: acc
 
   # Computes (a1, ..., an) \ (d1, ..., dn) as the disjoint union of products
   # (a1 ∩ d1, ..., ai-1 ∩ di-1, ai \ di, ai+1, ..., an), skipping empty ones.
-  defp product_difference([type | types], [arg | args], [meet | meets], acc_meet, acc) do
+  defp product_difference([type | types], [arg | args], [meet | meets], acc_meet, acc, seen) do
     diff = bare_difference(type, arg)
 
-    if empty?(diff) do
-      product_difference(types, args, meets, [type | acc_meet], acc)
+    if empty_seen?(diff, seen) do
+      product_difference(types, args, meets, [type | acc_meet], acc, seen)
     else
       acc = [:lists.reverse(acc_meet, [diff | types]) | acc]
-      product_difference(types, args, meets, [meet | acc_meet], acc)
+      product_difference(types, args, meets, [meet | acc_meet], acc, seen)
     end
   end
 
-  defp product_difference([], [], [], _acc_meet, acc), do: acc
+  defp product_difference([], [], [], _acc_meet, acc, _seen), do: acc
+
+  # Same as subtype?/2, keeping the coinductive assumptions in `seen`.
+  defp apply_subtype?(left, right, seen) do
+    left = unfold(left)
+    right = unfold(right)
+
+    cond do
+      gradual?(left) and not gradual?(right) ->
+        apply_subtype_static?(Map.get(left, :dynamic), right, seen)
+
+      gradual?(right) and not gradual?(left) ->
+        apply_subtype_static?(left, Map.delete(right, :dynamic), seen)
+
+      true ->
+        apply_subtype_static?(left, right, seen)
+    end
+  end
+
+  defp apply_subtype_static?(same, same, _seen), do: true
+
+  defp apply_subtype_static?(left, right, seen),
+    do: empty_difference_subtype?(left, right, seen)
 
   # Converts a function BDD into DNF lines of positive and negative arrows,
   # removing the empty lines.
@@ -2250,10 +2285,10 @@ defmodule Module.Types.Descr do
     # input to the positive intersection yields a subtype of the return
     case disjoint_non_empty_domains?(arguments, positives, seen) do
       :disjoint_non_empty ->
-        apply_disjoint(arguments, positives) |> subtype_seen?(return, seen)
+        apply_disjoint(arguments, positives, seen) |> subtype_seen?(return, seen)
 
       :non_empty ->
-        fun_apply_static(arguments, [positives]) |> subtype_seen?(return, seen)
+        fun_apply_static(arguments, [positives], seen) |> subtype_seen?(return, seen)
 
       _ ->
         # Initialize memoization cache for the recursive phi computation
@@ -2329,7 +2364,7 @@ defmodule Module.Types.Descr do
 
     cond do
       not non_empty? -> nil
-      all_disjoint_arguments?(positives) -> :disjoint_non_empty
+      all_disjoint_arguments?(positives, seen) -> :disjoint_non_empty
       true -> :non_empty
     end
   end
@@ -2342,17 +2377,19 @@ defmodule Module.Types.Descr do
   end
 
   # For two arguments to be disjoint, one of their types must be disjoint.
-  defp disjoint_arguments?([type1 | args1], [type2 | args2]) do
-    disjoint?(type1, type2) or disjoint_arguments?(args1, args2)
+  defp disjoint_arguments?([type1 | args1], [type2 | args2], seen) do
+    disjoint_seen?(type1, type2, seen) or disjoint_arguments?(args1, args2, seen)
   end
 
-  defp disjoint_arguments?([], []), do: false
+  defp disjoint_arguments?([], [], _seen), do: false
 
-  defp all_disjoint_arguments?([]), do: true
+  defp all_disjoint_arguments?([], _seen), do: true
 
-  defp all_disjoint_arguments?([bdd_leaf(args, _) | rest]) do
-    :lists.all(fn bdd_leaf(args_rest, _) -> disjoint_arguments?(args, args_rest) end, rest) and
-      all_disjoint_arguments?(rest)
+  defp all_disjoint_arguments?([bdd_leaf(args, _) | rest], seen) do
+    :lists.all(
+      fn bdd_leaf(args_rest, _) -> disjoint_arguments?(args, args_rest, seen) end,
+      rest
+    ) and all_disjoint_arguments?(rest, seen)
   end
 
   defp fun_union({tag1, repr1}, {tag2, repr2}) do
