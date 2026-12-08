@@ -530,6 +530,25 @@ defmodule Module.Types.RecursiveTest do
       refute subtype?(left, fun([], atom([:ok])))
     end
 
+    test "subtyping through overlapping recursive function domains" do
+      # x = ((integer() or x) -> integer()) and (integer() -> integer()), built twice.
+      # Applying the overlapping arrows checks the emptiness of differences of the
+      # two copies, which must keep the coinductive assumptions to terminate.
+      equations = %{
+        x:
+          {:and, {:fun, [{:or, integer(), {:var, :x}}], integer()},
+           {:fun, [integer()], integer()}}
+      }
+
+      left = recursive(:x, equations)
+      right = distinct_x(equations)
+
+      assert left != right
+      assert equal?(left, right)
+      assert empty?(bare_difference(left, right))
+      refute subtype?(left, fun([atom()], integer()))
+    end
+
     test "recursive map domains" do
       # X = %{atom() => X}
       node =
