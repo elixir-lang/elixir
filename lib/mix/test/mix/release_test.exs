@@ -489,6 +489,37 @@ defmodule Mix.ReleaseTest do
                {:script, {~c"demo", ~c"0.1.0"}, instructions}
     end
 
+    test "splits large primLoad instructions", context do
+      in_tmp(context.test, fn ->
+        release = large_app_release()
+        assert make_boot_script(release, @boot_script_path, release.boot_scripts.start) == :ok
+
+        assert {:ok, [{:script, _, instructions}]} =
+                 :file.consult(@boot_script_path <> ".script")
+
+        assert Enum.map(large_app_prim_loads(instructions), &length/1) == [500, 500, 201]
+      end)
+    end
+
+    test "loads a split application in order after its path", context do
+      in_tmp(context.test, fn ->
+        release = large_app_release()
+        assert make_boot_script(release, @boot_script_path, release.boot_scripts.start) == :ok
+
+        assert {:ok, [{:script, _, instructions}]} =
+                 :file.consult(@boot_script_path <> ".script")
+
+        assert [{:path, [_]} | rest] =
+                 Enum.drop_while(instructions, fn
+                   {:path, [path]} -> not String.contains?(to_string(path), "large_app")
+                   _ -> true
+                 end)
+
+        chunks = Enum.chunk_every(Enum.sort(large_app_modules()), 500)
+        assert Enum.take(rest, 3) == for(chunk <- chunks, do: {:primLoad, chunk})
+      end)
+    end
+
     test "works when :load/:none is set at the leaf" do
       release = release(applications: [mix: :none])
       assert make_boot_script(release, @boot_script_path, release.boot_scripts.start) == :ok
@@ -897,6 +928,29 @@ defmodule Mix.ReleaseTest do
         assert release.boot_scripts.start[:unknown] == nil
       end)
     end
+  end
+
+  defp large_app_modules do
+    for i <- 1..1201, do: :"large_app_mod_#{i}"
+  end
+
+  defp large_app_release do
+    write_app!(
+      "large_app/ebin/large_app.app",
+      {:application, :large_app,
+       applications: [:kernel, :stdlib, :elixir],
+       description: ~c"large_app",
+       modules: large_app_modules(),
+       registered: [],
+       vsn: ~c"1.0.0"}
+    )
+
+    release(applications: [large_app: :permanent])
+  end
+
+  defp large_app_prim_loads(instructions) do
+    modules = large_app_modules()
+    for {:primLoad, [mod | _] = mods} <- instructions, mod in modules, do: mods
   end
 
   defp write_app!(path, app) do
