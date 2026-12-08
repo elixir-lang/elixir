@@ -1084,6 +1084,10 @@ defmodule Module.Types.Descr do
   simplified in several cases according to which type is gradual or not.
   """
   def subtype?(left, right) do
+    subtype?(left, right, %{})
+  end
+
+  defp subtype?(left, right, seen) do
     left = unfold(left)
     right = unfold(right)
     is_grad_left = gradual?(left)
@@ -1092,46 +1096,23 @@ defmodule Module.Types.Descr do
     cond do
       is_grad_left and not is_grad_right ->
         left_dynamic = Map.get(left, :dynamic)
-        subtype_static?(left_dynamic, right)
+        subtype_static?(left_dynamic, right, seen)
 
       is_grad_right and not is_grad_left ->
         right_static = Map.delete(right, :dynamic)
-        subtype_static?(left, right_static)
+        subtype_static?(left, right_static, seen)
 
       true ->
-        subtype_static?(left, right)
+        subtype_static?(left, right, seen)
     end
   end
 
-  defp subtype_static?(same, same), do: true
-  defp subtype_static?(left, right), do: empty_difference_subtype?(left, right)
-
-  # Internal static subtype helper: unlike subtype?/2, it only checks empty?(left \ right) with seen.
-  defp subtype_static_seen?(left, right, seen),
-    do: empty_seen?(bare_difference(left, right), seen)
-
-  # Same as subtype?/2, keeping the coinductive assumptions in seen.
-  defp subtype_seen?(left, right, seen) do
-    # term() is kept as is, as in bare_difference/2
-    left = if left == :term, do: :term, else: unfold(left)
-    right = if right == :term, do: :term, else: unfold(right)
-
-    cond do
-      gradual?(left) and not gradual?(right) ->
-        subtype_static_seen?(Map.get(left, :dynamic), right, seen)
-
-      gradual?(right) and not gradual?(left) ->
-        subtype_static_seen?(left, Map.delete(right, :dynamic), seen)
-
-      true ->
-        subtype_static_seen?(left, right, seen)
-    end
-  end
+  defp subtype_static?(left, right), do: subtype_static?(left, right, %{})
+  defp subtype_static?(same, same, _seen), do: true
+  defp subtype_static?(left, right, seen), do: empty_difference_subtype?(left, right, seen)
 
   # This function is designed to compute the difference during subtyping efficiently.
   # Do not use it for anything else.
-  defp empty_difference_subtype?(left, right), do: empty_difference_subtype?(left, right, %{})
-
   defp empty_difference_subtype?(%{dynamic: dyn_left} = left, %{dynamic: dyn_right} = right, seen) do
     # Dynamic will either exist on both sides or on none
     empty_difference_subtype?(dyn_left, dyn_right, seen) and
@@ -2103,7 +2084,7 @@ defmodule Module.Types.Descr do
   # For the escape case, see Section 13.2 of
   # https://gldubc.github.io/assets/duboc-phd-thesis-typing-elixir.pdf
   defp aux_apply(result, _products, rets_reached, [], seen) do
-    if subtype_seen?(rets_reached, result, seen),
+    if subtype?(rets_reached, result, seen),
       do: result,
       else: bare_union(result, rets_reached)
   end
@@ -2150,7 +2131,7 @@ defmodule Module.Types.Descr do
 
         # All results from this branch are subsets of ret_refine,
         # so there is nothing to add if it is already in the result.
-        if subtype_seen?(ret_refine, result, seen),
+        if subtype?(ret_refine, result, seen),
           do: result,
           else: aux_apply(result, products, ret_refine, arrow_intersections, seen)
     end
@@ -2242,7 +2223,7 @@ defmodule Module.Types.Descr do
       fn bdd_leaf(neg_arguments, neg_return) ->
         # Check if the negative function's domain is a supertype of the positive
         # domain and if the phi function determines emptiness.
-        subtype_static_seen?(args_to_domain(neg_arguments), fetch_domain(positives), seen) and
+        subtype_static?(args_to_domain(neg_arguments), fetch_domain(positives), seen) and
           phi_starter(neg_arguments, neg_return, positives, seen)
       end,
       negatives
@@ -2281,10 +2262,10 @@ defmodule Module.Types.Descr do
     # input to the positive intersection yields a subtype of the return
     case disjoint_non_empty_domains?(arguments, positives, seen) do
       :disjoint_non_empty ->
-        apply_disjoint(arguments, positives, seen) |> subtype_static_seen?(return, seen)
+        apply_disjoint(arguments, positives, seen) |> subtype_static?(return, seen)
 
       :non_empty ->
-        fun_apply_static(arguments, [positives], seen) |> subtype_static_seen?(return, seen)
+        fun_apply_static(arguments, [positives], seen) |> subtype_static?(return, seen)
 
       _ ->
         # Initialize memoization cache for the recursive phi computation
@@ -2946,7 +2927,7 @@ defmodule Module.Types.Descr do
   end
 
   defp list_line_negs_empty?([bdd_leaf(neg_type, neg_last) | negs], list_type, last_type, seen) do
-    if subtype_static_seen?(list_type, neg_type, seen) do
+    if subtype_static?(list_type, neg_type, seen) do
       d = bare_difference(last_type, list_tail_unfold(neg_last))
       empty_seen?(d, seen) or list_line_negs_empty?(negs, list_type, d, seen)
     else
@@ -5512,7 +5493,7 @@ defmodule Module.Types.Descr do
   defp map_check_domain_keys?(:open, neg_domains, seen) do
     fields_size(neg_domains) == length(@domain_key_types) and
       :lists.all(
-        fn {_domain_key, type} -> subtype_static_seen?(term(), type, seen) end,
+        fn {_domain_key, type} -> subtype_static?(term(), type, seen) end,
         fields_to_list(neg_domains)
       )
   end
@@ -5526,7 +5507,7 @@ defmodule Module.Types.Descr do
   defp map_check_domain_keys?(pos_domains, neg_domains, seen) do
     :lists.all(
       fn {domain_key, type} ->
-        subtype_static_seen?(type, fields_get(neg_domains, domain_key, none()), seen)
+        subtype_static?(type, fields_get(neg_domains, domain_key, none()), seen)
       end,
       fields_to_list(pos_domains)
     )
