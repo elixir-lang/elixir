@@ -6,11 +6,14 @@ defmodule Stream.Reducers do
   # Collection of reducers and utilities shared by Enum and Stream.
   @moduledoc false
 
-  def zip_with(enumerables, zip_fun) when is_function(zip_fun, 1) do
+  # Functions from Enum, such as map and take, are given as arguments
+  # because Enum depends on this module and we want to avoid cycles.
+
+  def zip_with(enumerables, zip_fun, map) when is_function(zip_fun, 1) do
     if is_list(enumerables) and :lists.all(&is_list/1, enumerables) do
       &zip_list(enumerables, &1, &2, zip_fun)
     else
-      &zip_enum(enumerables, &1, &2, zip_fun)
+      &zip_enum(enumerables, &1, &2, zip_fun, map)
     end
   end
 
@@ -43,13 +46,13 @@ defmodule Stream.Reducers do
     {:lists.reverse(heads), :lists.reverse(tails)}
   end
 
-  defp zip_enum(enumerables, acc, fun, zip_fun) do
+  defp zip_enum(enumerables, acc, fun, zip_fun, map) do
     step = fn x, acc ->
       {:suspend, :lists.reverse([x | acc])}
     end
 
     enum_funs =
-      Enum.map(enumerables, fn enum ->
+      map.(enumerables, fn enum ->
         {&Enumerable.reduce(enum, &1, step), [], :cont}
       end)
 
@@ -155,7 +158,7 @@ defmodule Stream.Reducers do
     :lists.foreach(fn {fun, _, _} -> fun.({:halt, []}) end, zips)
   end
 
-  def chunk_every(chunk_by, enumerable, count, step, leftover) do
+  def chunk_every(chunk_by, enumerable, count, step, leftover, take) do
     limit = :erlang.max(count, step)
 
     chunk_fun = fn entry, {acc_buffer, acc_count} ->
@@ -165,7 +168,7 @@ defmodule Stream.Reducers do
       new_state =
         if acc_count >= limit do
           remaining = acc_count - step
-          {Enum.take(acc_buffer, remaining), remaining}
+          {:lists.sublist(acc_buffer, remaining), remaining}
         else
           {acc_buffer, acc_count}
         end
@@ -181,7 +184,7 @@ defmodule Stream.Reducers do
       if leftover == :discard or acc_count == 0 or acc_count >= count do
         {:cont, []}
       else
-        {:cont, :lists.reverse(acc_buffer, Enum.take(leftover, count - acc_count)), []}
+        {:cont, :lists.reverse(acc_buffer, take.(leftover, count - acc_count)), []}
       end
     end
 
