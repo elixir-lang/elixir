@@ -17,48 +17,6 @@ if release["draft"] do
   raise "cannot notify a draft release"
 end
 
-## Notify on elixir-lang-ann
-
-names_and_checksums =
-  for asset <- release["assets"],
-      name = asset["name"],
-      name =~ ~r/.sha\d+sum$/,
-      do: {name, Req.get!(asset["browser_download_url"]).body}
-
-line_items =
-  for {name, checksum_and_name} <- Enum.sort(names_and_checksums) do
-    [checksum | _] = String.split(checksum_and_name, " ")
-    root = Path.rootname(name)
-    "." <> type = Path.extname(name)
-    "  * #{root} - #{type} - #{checksum}\n"
-  end
-
-body = "https://github.com/elixir-lang/elixir/releases/tag/#{tag}\n\n#{line_items}"
-
-IO.puts([
-  "========================================\n",
-  body,
-  "\n========================================"
-])
-
-mail = %{
-  # The email must have access to post
-  "From" => "jose.valim@dashbit.co",
-  "To" => "elixir-lang-ann@googlegroups.com",
-  "Subject" => "Elixir #{tag} released",
-  "HtmlBody" => body,
-  "MessageStream" => "outbound"
-}
-
-unless System.get_env("DRYRUN") do
-  headers = %{
-    "X-Postmark-Server-Token" => System.fetch_env!("ELIXIR_LANG_ANN_TOKEN")
-  }
-
-  resp = Req.post!("https://api.postmarkapp.com/email", {:json, mail}, headers: headers)
-  IO.puts("#{resp.status} elixir-lang-ann\n#{inspect(resp.body)}")
-end
-
 ## Notify on Elixir Forum
 
 post = %{
