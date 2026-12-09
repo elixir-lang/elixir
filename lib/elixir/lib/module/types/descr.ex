@@ -7919,25 +7919,25 @@ defmodule Module.Types.Descr do
             if empty?(head) or empty?(base), do: :bdd_bot, else: list_descr_bdd(head, base)
 
           true ->
-            case opt_bdd_seen(seen, :list_intersection, bdd1, bdd2) do
-              :seen -> bdd_intersection(bdd1, bdd2)
-              {:ok, seen} -> opt_list_leaf_intersection(bdd1, bdd2, seen)
-            end
+            opt_list_products_intersection(bdd1, bdd2, seen)
         end
 
       _ ->
-        cond do
-          match?(bdd_leaf(_, _), bdd1) and match?(bdd_leaf(_, _), bdd2) ->
-            case opt_bdd_seen(seen, :list_intersection, bdd1, bdd2) do
-              :seen -> bdd_intersection(bdd1, bdd2)
-              {:ok, seen} -> opt_list_leaf_intersection(bdd1, bdd2, seen)
-            end
-
-          true ->
-            bdd_intersection(list_product_bdd(bdd1), list_product_bdd(bdd2))
-        end
+        opt_list_products_intersection(bdd1, bdd2, seen)
     end
   end
+
+  # A homogeneous list may be a BDD with a single line rather than a leaf,
+  # so only leaves are intersected pairwise.
+  defp opt_list_products_intersection(bdd_leaf(_, _) = bdd1, bdd_leaf(_, _) = bdd2, seen) do
+    case opt_bdd_seen(seen, :list_intersection, bdd1, bdd2) do
+      :seen -> bdd_intersection(bdd1, bdd2)
+      {:ok, seen} -> opt_list_leaf_intersection(bdd1, bdd2, seen)
+    end
+  end
+
+  defp opt_list_products_intersection(bdd1, bdd2, _seen),
+    do: bdd_intersection(list_product_bdd(bdd1), list_product_bdd(bdd2))
 
   defp opt_list_leaf_intersection(bdd1, bdd2, seen) do
     case opt_tuple_leaf_intersection(bdd1, bdd2, seen) do
