@@ -567,7 +567,7 @@ defmodule Enum do
   @spec chunk_every(t, pos_integer, pos_integer, t | :discard) :: [list]
   def chunk_every(enumerable, count, step, leftover \\ [])
       when is_integer(count) and count > 0 and is_integer(step) and step > 0 do
-    R.chunk_every(&chunk_while/4, enumerable, count, step, leftover)
+    R.chunk_every(&chunk_while/4, enumerable, count, step, leftover, &take/2)
   end
 
   @doc """
@@ -4276,7 +4276,7 @@ defmodule Enum do
 
   def zip_reduce(left, right, acc, reducer) when is_function(reducer, 3) do
     reduce = fn [l, r], acc -> {:cont, reducer.(l, r, acc)} end
-    R.zip_with([left, right], & &1).({:cont, acc}, reduce) |> elem(1)
+    R.zip_with([left, right], & &1, &map/2).({:cont, acc}, reduce) |> elem(1)
   end
 
   @doc """
@@ -4314,7 +4314,7 @@ defmodule Enum do
   def zip_reduce([], acc, reducer) when is_function(reducer, 2), do: acc
 
   def zip_reduce(enumerables, acc, reducer) when is_function(reducer, 2) do
-    R.zip_with(enumerables, & &1).({:cont, acc}, &{:cont, reducer.(&1, &2)}) |> elem(1)
+    R.zip_with(enumerables, & &1, &map/2).({:cont, acc}, &{:cont, reducer.(&1, &2)}) |> elem(1)
   end
 
   ## Helpers

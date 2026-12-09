@@ -213,7 +213,7 @@ defmodule Stream do
           Enumerable.t()
   def chunk_every(enum, count, step, leftover \\ [])
       when is_integer(count) and count > 0 and is_integer(step) and step > 0 do
-    R.chunk_every(&chunk_while/4, enum, count, step, leftover)
+    R.chunk_every(&chunk_while/4, enum, count, step, leftover, &Enum.take/2)
   end
 
   @doc """
@@ -1380,7 +1380,7 @@ defmodule Stream do
   @spec zip_with(enumerables, (Enumerable.t() -> term)) :: Enumerable.t()
         when enumerables: [Enumerable.t()] | Enumerable.t()
   def zip_with(enumerables, zip_fun) do
-    R.zip_with(enumerables, zip_fun)
+    R.zip_with(enumerables, zip_fun, &Enum.map/2)
   end
 
   ## Sources
