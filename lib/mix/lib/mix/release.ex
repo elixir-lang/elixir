@@ -90,6 +90,7 @@ defmodule Mix.Release do
   @unsafe_modes [:load, :none]
   @additional_chunks ~w(Attr)c
   @copy_app_dirs ["priv", "include"]
+  @prim_load_chunk_size 500
 
   @doc false
   @spec from_config!(atom, keyword, keyword) :: t
@@ -633,6 +634,7 @@ defmodule Mix.Release do
             instructions
             |> post_stdlib_applies(release)
             |> prepend_paths_to_script(prepend_paths)
+            |> split_prim_loads()
 
           script = {:script, rel_info, instructions}
           File.write!(script_path, consultable(script))
@@ -765,6 +767,19 @@ defmodule Mix.Release do
 
       other ->
         other
+    end)
+  end
+
+  defp split_prim_loads(instructions) do
+    Enum.flat_map(instructions, fn
+      {:primLoad, modules} when length(modules) > @prim_load_chunk_size ->
+        count = length(modules)
+        chunks = div(count - 1, @prim_load_chunk_size) + 1
+        size = div(count - 1, chunks) + 1
+        for chunk <- Enum.chunk_every(modules, size), do: {:primLoad, chunk}
+
+      other ->
+        [other]
     end)
   end
 
