@@ -773,7 +773,10 @@ defmodule Mix.Release do
   defp split_prim_loads(instructions) do
     Enum.flat_map(instructions, fn
       {:primLoad, modules} when length(modules) > @prim_load_chunk_size ->
-        for chunk <- Enum.chunk_every(modules, @prim_load_chunk_size), do: {:primLoad, chunk}
+        count = length(modules)
+        chunks = div(count - 1, @prim_load_chunk_size) + 1
+        size = div(count - 1, chunks) + 1
+        for chunk <- Enum.chunk_every(modules, size), do: {:primLoad, chunk}
 
       other ->
         [other]

@@ -489,19 +489,7 @@ defmodule Mix.ReleaseTest do
                {:script, {~c"demo", ~c"0.1.0"}, instructions}
     end
 
-    test "splits large primLoad instructions", context do
-      in_tmp(context.test, fn ->
-        release = large_app_release()
-        assert make_boot_script(release, @boot_script_path, release.boot_scripts.start) == :ok
-
-        assert {:ok, [{:script, _, instructions}]} =
-                 :file.consult(@boot_script_path <> ".script")
-
-        assert Enum.map(large_app_prim_loads(instructions), &length/1) == [500, 500, 201]
-      end)
-    end
-
-    test "loads a split application in order after its path", context do
+    test "splits large primLoad instructions evenly after their path", context do
       in_tmp(context.test, fn ->
         release = large_app_release()
         assert make_boot_script(release, @boot_script_path, release.boot_scripts.start) == :ok
@@ -515,8 +503,11 @@ defmodule Mix.ReleaseTest do
                    _ -> true
                  end)
 
-        chunks = Enum.chunk_every(Enum.sort(large_app_modules()), 500)
-        assert Enum.take(rest, 3) == for(chunk <- chunks, do: {:primLoad, chunk})
+        prim_loads =
+          for {:primLoad, mods} <- Enum.take_while(rest, &match?({:primLoad, _}, &1)), do: mods
+
+        assert Enum.map(prim_loads, &length/1) == [401, 401, 399]
+        assert Enum.concat(prim_loads) == Enum.sort(large_app_modules())
       end)
     end
 
@@ -946,11 +937,6 @@ defmodule Mix.ReleaseTest do
     )
 
     release(applications: [large_app: :permanent])
-  end
-
-  defp large_app_prim_loads(instructions) do
-    modules = large_app_modules()
-    for {:primLoad, [mod | _] = mods} <- instructions, mod in modules, do: mods
   end
 
   defp write_app!(path, app) do
