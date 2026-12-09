@@ -1508,6 +1508,33 @@ defmodule Kernel.WarningTest do
     purge([Sample1, Sample2])
   end
 
+  test "wrong kind for behaviour with @impl" do
+    assert_warn_eval(
+      [
+        "function foo/0 required by behaviour Sample1 was implemented as \"defmacro\" but should have been \"def\" (in module Sample2)",
+        "macro bar/0 required by behaviour Sample1 was implemented as \"def\" but should have been \"defmacro\" (in module Sample2)"
+      ],
+      """
+      defmodule Sample1 do
+        @callback foo :: term
+        @macrocallback bar :: Macro.t()
+      end
+
+      defmodule Sample2 do
+        @behaviour Sample1
+
+        @impl true
+        defmacro foo, do: :ok
+
+        @impl Sample1
+        def bar, do: :ok
+      end
+      """
+    )
+  after
+    purge([Sample1, Sample2])
+  end
+
   test "conflicting behaviour" do
     assert_warn_eval(
       [
