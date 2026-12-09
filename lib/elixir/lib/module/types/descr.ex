@@ -76,6 +76,7 @@ defmodule Module.Types.Descr do
   @empty_list %{bitmap: @bit_empty_list}
 
   @not_atom Map.delete(@term, :atom)
+  @not_non_empty_list Map.delete(@term, :list)
 
   @empty_intersection [0, :bdd_bot]
   @empty_difference [0, :bdd_bot]
@@ -899,15 +900,25 @@ defmodule Module.Types.Descr do
         {:term, [], []}
 
       descr, opts ->
-        recursive_descr_to_quoted(descr, recursive_to_quoted(bound), opts)
+        # Keep recursive bindings and explicit gradual bounds on the raw path.
+        if contains_recur?(descr) or is_map_key(descr, :dynamic) do
+          recursive_descr_to_quoted(descr, recursive_to_quoted(bound), opts)
+        else
+          non_recursive_to_quoted(descr, opts)
+        end
     end
   end
 
   # Find recursive nodes without unfolding them. This walks every subterm,
   # including BDD leaves, which are 3-tuples too, so the checks are strict.
   # Leaves are also tagged by an integer hash, such as {hash, args, return}
-  # for functions and {hash, head, tail} for lists, but the term of a node is
-  # always syntax, a tuple tagged by an atom, such as {:var, name}.
+  # for functions and {hash, :closed, [head, tail]} for lists, but the term of
+  # a node is always syntax, a tuple tagged by an atom, such as {:var, name}.
+  # List closures are nodes too, but they print as lists, so only their
+  # components are searched.
+  defp contains_recur?({_, {:list_closure, head, base}, _}),
+    do: contains_recur?(head) or contains_recur?(base)
+
   defp contains_recur?({key, term, env})
        when is_integer(key) and is_tuple(term) and is_atom(elem(term, 0)) and is_map(env),
        do: true
@@ -3001,17 +3012,133 @@ defmodule Module.Types.Descr do
   defp unfold_list_component(value) when value == @term, do: :term
   defp unfold_list_component(value), do: unfold(value)
 
-  # Compatibility with the existing printer only. List normalization and
-  # recursive-list presentation are a separate change.
+  # Each DNF line is a single cons cell minus some cons cells. A cell whose
+  # tail is the list closure of its head prints as non_empty_list/1,2 and,
+  # when the empty list is also present, a proper one prints as list/1.
   defp list_to_quoted(bdd, empty?, recur, opts) do
-    case {empty?, homogeneous_list_leaf(bdd)} do
-      {true, {:ok, head, base}} when base == @empty_list ->
-        [{:list, [], [recur.(head, opts)]}]
+    {unions, list_rendered?} =
+      bdd
+      |> list_product_bdd()
+      |> tuple_bdd_to_dnf_with_negations()
+      |> Enum.reduce({[], false}, fn {:closed, [head, tail], negs}, {acc, list_rendered?} ->
+        negs =
+          Enum.filter(negs, fn bdd_leaf(:closed, [neg_head, neg_tail]) ->
+            not empty?(bare_intersection(head, neg_head)) and
+              not empty?(bare_intersection(tail, neg_tail))
+          end)
 
-      _ ->
-        top = {:non_empty_list, [], [{:term, [], []}, {:term, [], []}]}
-        quoted = boolean_to_quoted(bdd, top, &list_literal_to_quoted(&1, recur, opts))
-        if empty?, do: [{:empty_list, [], []} | quoted], else: quoted
+        case list_line_arguments(head, tail, negs, recur, opts) do
+          :empty ->
+            {acc, list_rendered?}
+
+          {name, arguments, negs} ->
+            {name, list_rendered?} =
+              case {name, arguments} do
+                {:non_empty_list, [_]} when empty? -> {:list, true}
+                _ -> {name, list_rendered?}
+              end
+
+            quoted =
+              Enum.reduce(negs, {name, [], arguments}, fn
+                bdd_leaf(:closed, [neg_head, neg_tail]), acc ->
+                  {neg_name, neg_arguments} =
+                    list_pair_arguments(neg_head, neg_tail, recur, opts)
+
+                  {:and, [], [acc, {:not, [], [{neg_name, [], neg_arguments}]}]}
+              end)
+
+            {[quoted | acc], list_rendered?}
+        end
+      end)
+
+    if empty? and not list_rendered? do
+      [{:empty_list, [], []} | unions]
+    else
+      unions
+    end
+  end
+
+  # A negated list whose element type contains the positive one only removes
+  # the lists ending in its base, so it is subtracted from the positive base.
+  # Lists with any base are kept as they are, which reads better.
+  defp list_line_arguments(head, tail, negs, recur, opts) do
+    case list_pair_base(head, tail) do
+      {:ok, base} when negs == [] ->
+        {:non_empty_list, list_canonical_to_quoted(head, base, recur, opts), negs}
+
+      {:ok, base} ->
+        if subtype?(@not_non_empty_list, base) do
+          {:non_empty_list, list_canonical_to_quoted(head, base, recur, opts), negs}
+        else
+          list_subtract_negative_bases(head, base, negs, recur, opts)
+        end
+
+      :error ->
+        {:list_cons, [recur.(head, opts), recur.(tail, opts)], negs}
+    end
+  end
+
+  defp list_subtract_negative_bases(head, base, negs, recur, opts) do
+    {base, negs} =
+      Enum.reduce(negs, {base, []}, fn bdd_leaf(:closed, [neg_head, neg_tail]) = neg,
+                                       {base, negs} ->
+        with true <- subtype?(head, neg_head),
+             {:ok, neg_base} <- list_pair_base(neg_head, neg_tail) do
+          {bare_difference(base, neg_base), negs}
+        else
+          _ -> {base, [neg | negs]}
+        end
+      end)
+
+    if empty?(base) do
+      :empty
+    else
+      # The new base may make some remaining negations disjoint.
+      positive = list_cons_static(head, list_closure_node(head, base))
+      negs = Enum.filter(negs, &(not empty?(bare_intersection(positive, %{list: &1}))))
+      {:non_empty_list, list_canonical_to_quoted(head, base, recur, opts), Enum.reverse(negs)}
+    end
+  end
+
+  defp list_pair_arguments(head, tail, recur, opts) do
+    case list_pair_base(head, tail) do
+      {:ok, base} -> {:non_empty_list, list_canonical_to_quoted(head, base, recur, opts)}
+      :error -> {:list_cons, [recur.(head, opts), recur.(tail, opts)]}
+    end
+  end
+
+  # Returns the base of the tail when it is the list closure of the head.
+  defp list_pair_base(head, {_, {:list_closure, head, base}, _}), do: {:ok, base}
+  defp list_pair_base(:term, :term), do: {:ok, @not_non_empty_list}
+
+  defp list_pair_base(head, tail) do
+    base = Map.delete(unfold(tail), :list)
+
+    if equal?(tail, bare_union(base, list_cons_static(head, list_closure_node(head, base)))),
+      do: {:ok, base},
+      else: :error
+  end
+
+  # Returns the arguments to print a non empty list with the given list and
+  # base types. A single argument is returned if the list is proper.
+  defp list_canonical_to_quoted(list_type, base, recur, opts) do
+    cond do
+      subtype?(base, @empty_list) ->
+        [recur.(list_type, opts)]
+
+      # The base can only be printed as term() if the list type is also term(),
+      # as non_empty_list(list_type, term()) folds the lists in term() into list_type.
+      subtype?(@not_non_empty_list, base) ->
+        term = {:term, [], []}
+
+        if term_type?(list_type) do
+          [term, term]
+        else
+          [recur.(list_type, opts), {:not, [], [{:non_empty_list, [], [term, term]}]}]
+        end
+
+      true ->
+        [recur.(list_type, opts), recur.(base, opts)]
     end
   end
 
@@ -3035,9 +3162,7 @@ defmodule Module.Types.Descr do
       {:or, [],
        [recur.(base, opts), {:non_empty_list, [], [recur.(head, opts), recur.(base, opts)]}]}
 
-  defp homogeneous_list_bdd(
-         bdd_leaf(:closed, [head, {_, {:list_closure, node_head, base}, _}])
-       ) do
+  defp homogeneous_list_bdd(bdd_leaf(:closed, [head, {_, {:list_closure, node_head, base}, _}])) do
     if head == node_head, do: {:ok, head, base}, else: :error
   end
 
@@ -3052,10 +3177,8 @@ defmodule Module.Types.Descr do
     end
   end
 
-  defp homogeneous_list_leaf(
-         bdd_leaf(:closed, [head, {_, {:list_closure, head, base}, _}])
-       ),
-       do: {:ok, head, base}
+  defp homogeneous_list_leaf(bdd_leaf(:closed, [head, {_, {:list_closure, head, base}, _}])),
+    do: {:ok, head, base}
 
   defp homogeneous_list_leaf(_bdd), do: :error
 

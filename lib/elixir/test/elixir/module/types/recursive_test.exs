@@ -1004,7 +1004,8 @@ defmodule Module.Types.RecursiveTest do
       right = distinct_x(equations)
       type = opt_intersection(non_empty_list(integer(), left), non_empty_list(integer(), right))
 
-      assert to_quoted_string(type) == "non_empty_list(integer(), nil)"
+      assert to_quoted_string(type) ==
+               "non_empty_list(integer(), recur(t1, nil or non_empty_list(atom(), t1)))"
     end
 
     test "prints an intersection of recursive function results" do
