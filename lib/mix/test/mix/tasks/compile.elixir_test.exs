@@ -1035,6 +1035,33 @@ defmodule Mix.Tasks.Compile.ElixirTest do
       capture_io(:stderr, fn ->
         assert {:noop, [_, _]} = Mix.Tasks.Compile.Elixir.run([])
       end)
+
+      # Restoring the module removes the warnings
+      File.write!("lib/a.ex", """
+      defmodule A do
+        @callback callback() :: term()
+        def fun, do: :ok
+      end
+      """)
+
+      assert Mix.Tasks.Compile.Elixir.run([]) == {:ok, []}
+
+      # Renaming the module in its file is the same as removing it
+      File.write!("lib/a.ex", """
+      defmodule A.Renamed do
+        @callback callback() :: term()
+        def fun, do: :ok
+      end
+      """)
+
+      output =
+        capture_io(:stderr, fn ->
+          assert {:ok, [_, _]} = Mix.Tasks.Compile.Elixir.run([])
+        end)
+
+      assert output =~ "A.fun/0 is undefined (module A is not available"
+      assert output =~ "@behaviour A does not exist (in module B)"
+      refute File.regular?("_build/dev/lib/sample/ebin/Elixir.A.beam")
     end)
   after
     Code.put_compiler_option(:tracers, [])

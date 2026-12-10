@@ -497,6 +497,8 @@ defmodule Mix.Tasks.CompileTest do
       # Removed
       File.rm!("lib/b.ex")
       File.rm!("src/b.erl")
+      # Renamed
+      File.write!("lib/c.ex", "defmodule C2 do end")
       # New
       File.write!("lib/d.ex", "defmodule D do end")
       File.write!("src/d.erl", "-module(d).")
@@ -520,7 +522,7 @@ defmodule Mix.Tasks.CompileTest do
 
       assert output == """
              Received :modules_compiled with
-               added: [D], changed: [A], removed: [B]
+               added: [C2, D], changed: [A], removed: [B, C]
                app: :with_reloader
                scm: Mix.SCM.Path
                os_pid: "#{os_pid}"

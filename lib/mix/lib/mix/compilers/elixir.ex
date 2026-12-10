@@ -237,8 +237,10 @@ defmodule Mix.Compilers.Elixir do
           tracers: tracers
         }
 
-        # Removed modules are verified as changed, so their runtime dependents warn
-        changed_modules = Map.merge(stale_modules, removed_modules)
+        # Modules from removed files and modules previously defined by stale files
+        # (which are in stale_exports) are verified as changed, so the runtime
+        # dependents of modules which no longer exist warn
+        changed_modules = Map.merge(stale_modules, stale_exports)
         compiler_loop(manifest, ready, changed_modules, dest, timestamp, reinfer?, opts, state)
       else
         {:ok, %{runtime_warnings: runtime_warnings, compile_warnings: compile_warnings}, state} ->
@@ -276,7 +278,7 @@ defmodule Mix.Compilers.Elixir do
           all_warnings = previous_warnings ++ runtime_warnings ++ compile_warnings
 
           lazy_modules_diff = fn ->
-            modules_diff(modules, removed_modules, all_modules, timestamp)
+            modules_diff(modules, stale_exports, all_modules, timestamp)
           end
 
           Mix.Task.Compiler.notify_modules_compiled(lazy_modules_diff)
@@ -1356,15 +1358,16 @@ defmodule Mix.Compilers.Elixir do
     end
   end
 
-  defp modules_diff(compiled_modules, removed_modules, all_modules, timestamp) do
+  defp modules_diff(compiled_modules, previous_modules, all_modules, timestamp) do
     {changed, added} =
       compiled_modules
       |> Map.keys()
       |> Enum.split_with(&Map.has_key?(all_modules, &1))
 
-    # Note that removed_modules may also include changed modules
+    # Previous modules include all modules from stale and removed files,
+    # so the ones which were not compiled again are the removed ones
     removed =
-      for {module, _} <- removed_modules, not Map.has_key?(compiled_modules, module), do: module
+      for {module, _} <- previous_modules, not Map.has_key?(compiled_modules, module), do: module
 
     %{
       added: added,
@@ -1613,10 +1616,11 @@ defmodule Mix.Compilers.Elixir do
         {{:runtime, runtime_paths, []}, state}
 
       true ->
-        # We merge stale_modules (which is a map of %{module => true} that the user changed)
-        # into a map of modules we compiled (which is a map of %{module => record}). This is
-        # fine because we only care about the keys. Protocols whose implementations were
-        # added or removed are consolidated again, so they are considered changed as well.
+        # We merge stale_modules (which is a map of %{module => true} that the user changed,
+        # including modules that no longer exist) into a map of modules we compiled (which
+        # is a map of %{module => record}). This is fine because we only care about the keys.
+        # Protocols whose implementations were added or removed are consolidated again, so
+        # they are considered changed as well.
         changed_modules =
           modules
           |> Map.merge(stale_modules)
