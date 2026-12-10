@@ -1523,11 +1523,7 @@ defmodule Enum do
   end
 
   def into(enumerable, collectable) when is_struct(collectable, MapSet) do
-    if MapSet.size(collectable) == 0 do
-      MapSet.new(enumerable)
-    else
-      MapSet.new(enumerable) |> MapSet.union(collectable)
-    end
+    into_map_set(to_map_set(enumerable), collectable)
   end
 
   def into(%_{} = enumerable, collectable) do
@@ -1561,6 +1557,20 @@ defmodule Enum do
 
   defp into_map(enumerable, collectable),
     do: reduce(enumerable, collectable, fn {key, val}, acc -> Map.put(acc, key, val) end)
+
+  # MapSet depends on Enum, so sets are built with :sets directly to avoid cycles.
+  defp to_map_set(%{__struct__: MapSet} = map_set), do: map_set
+
+  defp to_map_set(enumerable),
+    do: %{__struct__: MapSet, map: enumerable |> to_list() |> :sets.from_list(version: 2)}
+
+  defp into_map_set(%{map: set} = map_set, %{map: acc}) do
+    if :sets.size(acc) == 0 do
+      map_set
+    else
+      %{map_set | map: :sets.union(set, acc)}
+    end
+  end
 
   defp into_protocol(enumerable, collectable) do
     {initial, fun} = Collectable.into(collectable)
@@ -1607,11 +1617,8 @@ defmodule Enum do
   end
 
   def into(enumerable, collectable, transform) when is_struct(collectable, MapSet) do
-    if MapSet.size(collectable) == 0 do
-      MapSet.new(enumerable, transform)
-    else
-      MapSet.new(enumerable, transform) |> MapSet.union(collectable)
-    end
+    set = enumerable |> map(transform) |> :sets.from_list(version: 2)
+    into_map_set(%{__struct__: MapSet, map: set}, collectable)
   end
 
   def into(enumerable, %_{} = collectable, transform) do
