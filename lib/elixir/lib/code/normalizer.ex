@@ -340,6 +340,7 @@ defmodule Code.Normalizer do
 
     meta =
       if is_nil(meta[:no_parens]) and is_nil(meta[:closing]) and is_nil(meta[:do]) and
+           not (is_atom(form) and Macro.operator?(form, arity)) and
            not Code.Formatter.local_without_parens?(form, arity, state.locals_without_parens) do
         [closing: [line: meta[:line]]] ++ meta
       else

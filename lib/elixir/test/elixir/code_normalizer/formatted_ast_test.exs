@@ -674,6 +674,33 @@ defmodule Code.Normalizer.FormatterASTTest do
       """
     end
 
+    test "trailing comments in nested lists inside operators" do
+      assert_same ~S"""
+      x = [
+        [:a]
+        # comment
+      ]
+      """
+
+      assert_same ~S"""
+      x = [
+        [
+          :a,
+          :b
+          # comment
+        ]
+      ]
+      """
+
+      assert_same ~S"""
+      x == [
+        %{a: 1},
+        %{b: 2}
+        # comment
+      ]
+      """
+    end
+
     test "keyword literals with variable values" do
       assert_same(~S"""
       foo = foo()
