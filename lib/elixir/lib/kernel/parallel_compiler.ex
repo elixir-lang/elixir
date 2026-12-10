@@ -947,7 +947,19 @@ defmodule Kernel.ParallelCompiler do
             [to_error(file.file, :exit, reason, [])]
           end)
         else
-          wait_for_messages(queue, spawned, waiting, files, result, warnings, errors, state)
+          # A pmap caller may still be about to report that its tasks have
+          # finished. Use the freed slot for queued work without checking for
+          # deadlocks if there is nothing to run.
+          queue =
+            Enum.drop_while(queue, fn
+              {pid, ref, _found} -> not match?(%{^pid => %{ref: ^ref}}, waiting)
+              _file -> false
+            end)
+
+          case queue do
+            [] -> wait_for_messages([], spawned, waiting, files, result, warnings, errors, state)
+            _ -> spawn_workers(queue, spawned, waiting, files, result, warnings, errors, state)
+          end
         end
     end
   end

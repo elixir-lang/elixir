@@ -653,6 +653,37 @@ defmodule Kernel.ParallelCompilerTest do
       purge([FooAsync, BarAsync])
     end
 
+    test "releases waiting pmap tasks as other tasks finish" do
+      fixtures =
+        write_tmp(
+          "pmap_waiting_tasks",
+          foo: """
+          defmodule FooPmapWaiting do
+            [1, 2, 3] =
+              Kernel.ParallelCompiler.pmap(1..3, fn value ->
+                BarPmapWaiting.identity(value)
+              end)
+          end
+          """,
+          bar: """
+          defmodule BarPmapWaiting do
+            def identity(value), do: value
+          end
+          """
+        )
+
+      # With one slot, bar only starts compiling after all tasks have blocked.
+      # Waiting for two long compilation timer ticks would take six seconds.
+      {elapsed, result} =
+        :timer.tc(fn -> compile(fixtures, max_concurrency: 1, long_compilation_threshold: 3) end)
+
+      assert {:ok, modules, @no_warnings} = result
+      assert Enum.sort(modules) == [BarPmapWaiting, FooPmapWaiting]
+      assert elapsed < 5_000_000
+    after
+      purge([FooPmapWaiting, BarPmapWaiting])
+    end
+
     test "handles pmap deadlocks" do
       [foo, bar] =
         write_tmp(
