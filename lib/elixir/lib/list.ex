@@ -202,7 +202,7 @@ defmodule List do
   def duplicate(elem, n) when is_integer(n) and n >= 0, do: duplicate(n, elem, [])
 
   defp duplicate(0, _elem, acc), do: acc
-  defp duplicate(n, elem, acc), do: duplicate(n - 1, elem, [elem | acc])
+  defp duplicate(n, elem, acc) when n > 0, do: duplicate(n - 1, elem, [elem | acc])
 
   @doc """
   Flattens the given `list` of nested lists.
