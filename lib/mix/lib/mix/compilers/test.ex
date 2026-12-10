@@ -17,7 +17,7 @@ defmodule Mix.Compilers.Test do
   # Necessary to avoid warnings during bootstrap
   @compile {:no_warn_undefined, ExUnit}
   @stale_manifest "compile.test_stale"
-  @manifest_vsn 3
+  @manifest_vsn 4
 
   @doc """
   Requires and runs test files.
@@ -217,7 +217,7 @@ defmodule Mix.Compilers.Test do
       [@manifest_vsn, modules | sources] = manifest() |> File.read!() |> :erlang.binary_to_term()
       {sources, modules}
     rescue
-      _ -> {%{}, []}
+      _ -> {%{}, %{}}
     end
   end
 
@@ -238,17 +238,17 @@ defmodule Mix.Compilers.Test do
 
   ## Test changed dependency resolution
 
-  # Returns the test files that reference changed modules and the
-  # list of modules currently in the project and its local dependencies.
-  # Modules that were in the previous run but no longer exist are also
-  # considered changed.
+  # Returns the test files that reference changed modules and a map
+  # of modules (to their kind) currently in the project and its local
+  # dependencies. Modules that were in the previous run but no longer
+  # exist are also considered changed.
   defp tests_with_changed_references(test_sources, previous_modules) do
     test_manifest = manifest()
     manifests = elixir_manifests()
 
     if Mix.Utils.stale?(Enum.map(manifests, &elem(&1, 0)), [test_manifest]) do
       {stale_modules, current_modules, all_sources} =
-        Enum.reduce(manifests, {MapSet.new(), [], []}, fn {manifest, ebin}, acc ->
+        Enum.reduce(manifests, {MapSet.new(), %{}, []}, fn {manifest, ebin}, acc ->
           {stale_modules, current_modules, all_sources} = acc
           {modules, sources, parents} = CE.read_manifest_with_parents(manifest)
 
@@ -264,12 +264,17 @@ defmodule Mix.Compilers.Test do
                 do: changed,
                 into: stale_modules
 
-          current_modules = for({module, _} <- all_modules, do: module) ++ current_modules
+          current_modules = Map.merge(current_modules, Map.new(all_modules))
           {stale_modules, current_modules, Enum.to_list(sources) ++ all_sources}
         end)
 
-      removed_modules = previous_modules -- current_modules
-      stale_modules = MapSet.union(stale_modules, MapSet.new(removed_modules))
+      stale_modules =
+        for {module, kind} <- previous_modules,
+            not is_map_key(current_modules, module),
+            changed <- [module | impl_modules(module, kind)],
+            do: changed,
+            into: stale_modules
+
       stale_modules = find_all_dependent_on(stale_modules, all_sources)
 
       changed =
