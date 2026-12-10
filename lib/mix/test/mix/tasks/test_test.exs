@@ -186,6 +186,11 @@ defmodule Mix.Tasks.TestTest do
         set_all_mtimes()
         File.write!("dep/lib/dep.ex", "defmodule Dep, do: def(f, do: :ok) # changed")
         assert_stale_run_output("Result: 1 passed")
+
+        # Removing the protocol implementation also runs the test of A
+        set_all_mtimes()
+        File.rm!("lib/impl.ex")
+        assert_stale_run_output("Result: 1 passed")
       end)
     end
 
