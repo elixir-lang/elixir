@@ -482,7 +482,7 @@ defmodule URI do
   """
   @spec decode(binary) :: binary
   def decode(uri) do
-    unpercent(uri, "", false)
+    unpercent_skip(uri, uri, 0, false)
   end
 
   @doc """
@@ -500,10 +500,70 @@ defmodule URI do
   """
   @spec decode_www_form(binary) :: binary
   def decode_www_form(string) when is_binary(string) do
-    unpercent(string, "", true)
+    unpercent_skip(string, string, 0, true)
   end
 
+  # Skips over the bytes that need no decoding, seven at a time when
+  # possible, and returns the input as is if there is nothing to decode.
+  # No byte of the 56-bit word is zero.
+  defguardp no_zero_byte(word)
+            when band(band(word - 0x01010101010101, bnot(word)), 0x80808080808080) == 0
+
+  defguardp no_percent(word) when no_zero_byte(bxor(word, 0x25252525252525))
+  defguardp no_plus(word) when no_zero_byte(bxor(word, 0x2B2B2B2B2B2B2B))
+
   defguardp is_hex(char) when char in ?0..?9 or char in ?A..?F or char in ?a..?f
+
+  defp unpercent_skip(<<word::56, rest::binary>>, orig, len, spaces)
+       when no_percent(word) and (not spaces or no_plus(word)),
+       do: unpercent_skip(rest, orig, len + 7, spaces)
+
+  defp unpercent_skip(<<char, rest::binary>>, orig, len, spaces)
+       when char != ?% and (char != ?+ or not spaces),
+       do: unpercent_skip(rest, orig, len + 1, spaces)
+
+  defp unpercent_skip(<<>>, orig, _len, _spaces), do: orig
+
+  # Short inputs collect the decoded bytes in a list, which is cheaper
+  # than a binary that can be appended to for such small results.
+  defp unpercent_skip(rest, orig, len, spaces) when byte_size(orig) < 16,
+    do: unpercent_list(rest, orig, len, [], spaces)
+
+  # Longer ones append the bytes skipped so far in one go, together with
+  # the first decoded byte, and continue byte by byte. The accumulator
+  # is passed as "" so the compiler appends to it in place.
+  defp unpercent_skip(rest, orig, len, spaces), do: unpercent_first(rest, orig, len, "", spaces)
+
+  defp unpercent_first(<<?+, tail::binary>>, orig, len, acc, spaces = true) do
+    unpercent(tail, <<acc::binary, binary_part(orig, 0, len)::binary, ?\s>>, spaces)
+  end
+
+  defp unpercent_first(<<?%, h1, h2, tail::binary>>, orig, len, acc, spaces)
+       when is_hex(h1) and is_hex(h2) do
+    byte = bsl(hex_to_dec(h1), 4) + hex_to_dec(h2)
+    unpercent(tail, <<acc::binary, binary_part(orig, 0, len)::binary, byte>>, spaces)
+  end
+
+  defp unpercent_first(<<?%, tail::binary>>, orig, len, acc, spaces) do
+    unpercent(tail, <<acc::binary, binary_part(orig, 0, len)::binary, ?%>>, spaces)
+  end
+
+  defp unpercent_list(<<?+, tail::binary>>, orig, len, acc, spaces = true) do
+    unpercent_list(tail, orig, len, [?\s | acc], spaces)
+  end
+
+  defp unpercent_list(<<?%, h1, h2, tail::binary>>, orig, len, acc, spaces)
+       when is_hex(h1) and is_hex(h2) do
+    unpercent_list(tail, orig, len, [bsl(hex_to_dec(h1), 4) + hex_to_dec(h2) | acc], spaces)
+  end
+
+  defp unpercent_list(<<head, tail::binary>>, orig, len, acc, spaces) do
+    unpercent_list(tail, orig, len, [head | acc], spaces)
+  end
+
+  defp unpercent_list(<<>>, orig, len, acc, _spaces) do
+    :erlang.list_to_binary([binary_part(orig, 0, len) | :lists.reverse(acc)])
+  end
 
   defp unpercent(<<?+, tail::binary>>, acc, spaces = true) do
     unpercent(tail, <<acc::binary, ?\s>>, spaces)
@@ -512,10 +572,6 @@ defmodule URI do
   defp unpercent(<<?%, h1, h2, tail::binary>>, acc, spaces)
        when is_hex(h1) and is_hex(h2) do
     unpercent(tail, <<acc::binary, bsl(hex_to_dec(h1), 4) + hex_to_dec(h2)>>, spaces)
-  end
-
-  defp unpercent(<<?%, tail::binary>>, acc, spaces) do
-    unpercent(tail, <<acc::binary, ?%>>, spaces)
   end
 
   defp unpercent(<<head, tail::binary>>, acc, spaces) do
