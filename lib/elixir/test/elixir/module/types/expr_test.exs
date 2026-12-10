@@ -3509,6 +3509,15 @@ defmodule Module.Types.ExprTest do
              ) == atom([:caught1, :caught2, :rescue, :else1, :else2])
     end
 
+    test "accepts blocks in any order" do
+      assert typecheck!(
+               [x],
+               try(rescue: (_ -> :rescue), after: :not_used, do: x, else: (_ -> :else))
+             ) == atom([:rescue, :else])
+
+      assert typecheck!(try(after: :not_used, do: :do)) == atom([:do])
+    end
+
     test "resets branches (except after)" do
       assert typecheck!(
                [x],

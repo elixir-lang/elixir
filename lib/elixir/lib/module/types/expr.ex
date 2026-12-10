@@ -600,8 +600,9 @@ defmodule Module.Types.Expr do
     end)
   end
 
-  def of_expr({:try, meta, [[do: body] ++ blocks]}, expected, expr, stack, original) do
+  def of_expr({:try, meta, [blocks]}, expected, expr, stack, original) do
     cache_result(meta, stack, original, fn ->
+      {body, blocks} = Keyword.pop!(blocks, :do)
       {after_block, blocks} = Keyword.pop(blocks, :after)
       {else_block, blocks} = Keyword.pop(blocks, :else)
 
