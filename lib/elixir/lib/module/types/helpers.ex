@@ -494,13 +494,13 @@ defmodule Module.Types.Helpers do
             {:case, meta, [expr, [do: {:..., [], []}]]}
         end
 
-      {:try, meta, [[do: _] ++ _]} ->
+      {:try, meta, [_]} ->
         {:try, meta, [[do: {:..., [], []}]]}
 
       {:cond, meta, [[do: _]]} ->
         {:cond, meta, [[do: {:..., [], []}]]}
 
-      {:receive, meta, [[do: _] ++ _]} ->
+      {:receive, meta, [_]} ->
         {:receive, meta, [[do: {:..., [], []}]]}
 
       {var, meta, context} = expr when is_atom(var) and is_atom(context) ->
