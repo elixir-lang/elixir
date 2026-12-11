@@ -800,6 +800,8 @@ evaluate_first(Args, Ann, S, Fun) ->
 
 % Only fold enumerable arguments when the implementation handles lists directly.
 inline_pure_function('Elixir.Duration', 'new!', [Units]) -> is_list(Units);
+inline_pure_function('Elixir.Enum', join, [List]) -> is_binary_list(List);
+inline_pure_function('Elixir.Enum', join, [List, Joiner]) -> is_binary_list(List) andalso is_binary(Joiner);
 inline_pure_function('Elixir.MapSet', new, []) -> true;
 inline_pure_function('Elixir.MapSet', new, [Enumerable]) -> is_list(Enumerable);
 inline_pure_function('Elixir.String', length, _Args) -> true;
@@ -815,6 +817,11 @@ inline_pure_function('Elixir.Version', 'parse!', _Args) -> true;
 inline_pure_function('Elixir.Version', parse_requirement, _Args) -> true;
 inline_pure_function('Elixir.Version', 'parse_requirement!', _Args) -> true;
 inline_pure_function(_Left, _Right, _Args) -> false.
+
+% Binaries are joined directly, without String.Chars dispatch.
+is_binary_list([H | T]) when is_binary(H) -> is_binary_list(T);
+is_binary_list([]) -> true;
+is_binary_list(_) -> false.
 
 % Basic literals can still reach protocol dispatch, depending on the function.
 basic_type_arg(Term) when is_number(Term); is_atom(Term); is_binary(Term) -> true;

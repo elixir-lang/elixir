@@ -81,6 +81,26 @@ optimized_map_set_new_test() ->
     ]
   } = to_erl("MapSet.new([1, 2, 3])").
 
+optimized_enum_join_test() ->
+  {bin, _, [{bin_element, _, {string, _, "abc"}, default, default}]} =
+    to_erl("Enum.join([\"a\", \"b\", \"c\"])"),
+  {bin, _, [{bin_element, _, {string, _, "a, b, c"}, default, default}]} =
+    to_erl("Enum.join([\"a\", \"b\", \"c\"], \", \")"),
+  {bin, _, []} =
+    to_erl("Enum.join([], \", \")").
+
+not_optimized_enum_join_test() ->
+  {call, _, {remote, _, {atom, _, 'Elixir.Enum'}, {atom, _, join}}, [_]} =
+    to_erl("Enum.join([\"a\", :b])"),
+  {call, _, {remote, _, {atom, _, 'Elixir.Enum'}, {atom, _, join}}, [_, _]} =
+    to_erl("Enum.join([\"a\", 1], \", \")"),
+  {call, _, {remote, _, {atom, _, 'Elixir.Enum'}, {atom, _, join}}, [_, _]} =
+    to_erl("Enum.join([\"a\", \"b\"], :sep)"),
+  {call, _, {remote, _, {atom, _, 'Elixir.Enum'}, {atom, _, join}}, [_, _]} =
+    to_erl("Enum.join([\"a\", [\"b\"]], \", \")"),
+  {call, _, {remote, _, {atom, _, 'Elixir.Enum'}, {atom, _, join}}, [_, _]} =
+    to_erl("Enum.join({\"a\", \"b\"}, \", \")").
+
 not_optimized_map_set_new_with_range_test() ->
   {call, _,
     {remote, _, {atom, _, 'Elixir.MapSet'}, {atom, _, new}}, [
