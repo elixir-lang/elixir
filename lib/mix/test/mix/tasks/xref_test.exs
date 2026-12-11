@@ -1335,148 +1335,58 @@ defmodule Mix.Tasks.XrefTest do
       end)
     end
 
-    @acyclic_files %{
-      "apps/bar/lib/foo.ex" => """
-      defmodule Bar.Foo do
-        def u, do: Bar.X.x()
-      end
-      """,
-      "apps/bar/lib/x.ex" => """
-      defmodule Bar.X do
-        @v Foo.foo()
-        def x, do: @v
-      end
-      """
-    }
-
-    test "resolves app-relative graph options at the umbrella root" do
-      Mix.Project.pop()
-
-      in_fixture("umbrella_dep/deps/umbrella", fn ->
-        generate_files(@acyclic_files)
-
-        Mix.Project.in_project(:umbrella, ".", fn _ ->
-          Mix.Task.run("compile")
-          Mix.shell().flush()
-
-          Mix.Tasks.Xref.run(
-            ~w[graph --format plain --source apps/bar/lib/foo.ex --sink lib/x.ex]
-          )
-
-          assert receive_until_no_messages([]) == """
-                 apps/bar/lib/foo.ex
-                 `-- apps/bar/lib/x.ex
-                 """
-
-          Mix.Tasks.Xref.run(
-            ~w[graph --format plain --group apps/bar/lib/foo.ex,lib/bar.ex --source lib/bar.ex --exclude lib/x.ex]
-          )
-
-          assert receive_until_no_messages([]) == "apps/bar/lib/foo.ex+\n"
-
-          for option <- ~w[--source --sink --exclude --group] do
-            assert_raise Mix.Error,
-                         "lib/foo.ex is ambiguous, use one of: apps/bar/lib/foo.ex, apps/foo/lib/foo.ex",
-                         fn -> Mix.Tasks.Xref.run(["graph", option, "lib/foo.ex"]) end
-          end
-        end)
-      end)
-    end
-
-    test "same-path umbrella files do not turn an acyclic chain into a cycle" do
-      Mix.Project.pop()
-
-      in_fixture("umbrella_dep/deps/umbrella", fn ->
-        generate_files(@acyclic_files)
-
-        Mix.Project.in_project(:umbrella, ".", fn _ ->
-          Mix.Task.run("compile")
-          Mix.shell().flush()
-
-          Mix.Tasks.Xref.run(~w[graph --format cycles --fail-above 0])
-          assert_received {:mix_shell, :info, ["No cycles found"]}
-
-          Mix.Tasks.Xref.run(~w[graph --format stats])
-          assert_received {:mix_shell, :info, ["Tracked files: 4 (nodes)"]}
-        end)
-      end)
-    end
-
-    test "including a same-path sibling file keeps both edges of an acyclic chain" do
-      Mix.Project.pop()
-
-      in_fixture("umbrella_dep/deps/umbrella", fn ->
-        generate_files(@acyclic_files)
-
-        Mix.Project.in_project(:bar, "apps/bar", fn _ ->
-          Mix.Task.run("compile")
-          Mix.shell().flush()
-
-          Mix.Tasks.Xref.run(~w[graph --include-siblings --format plain])
-
-          assert receive_until_no_messages([]) == """
-                 ../foo/lib/foo.ex
-                 lib/bar.ex
-                 lib/foo.ex
-                 `-- lib/x.ex
-                 lib/x.ex
-                 `-- ../foo/lib/foo.ex (compile)
-                 """
-
-          Mix.Tasks.Xref.run(~w[graph --include-siblings --format plain --source lib/foo.ex])
-
-          assert receive_until_no_messages([]) == """
-                 lib/foo.ex
-                 `-- lib/x.ex
-                     `-- ../foo/lib/foo.ex (compile)
-                 """
-        end)
-      end)
-    end
-
-    test "including a same-path sibling file preserves a child's compile-time cycle" do
+    test "distinguishes same-path files across umbrella applications" do
       Mix.Project.pop()
 
       in_fixture("umbrella_dep/deps/umbrella", fn ->
         File.write!("apps/bar/lib/foo.ex", """
         defmodule Bar.Foo do
           @v Bar.Y.y()
-          def u, do: @v
+          def foo, do: {@v, Bar.X.x()}
+        end
+        """)
+
+        File.write!("apps/bar/lib/x.ex", """
+        defmodule Bar.X do
+          @v Foo.foo()
+          def x, do: @v
         end
         """)
 
         File.write!("apps/bar/lib/y.ex", """
         defmodule Bar.Y do
           def y, do: 1
-          def z, do: Bar.X.x()
+          def foo, do: Bar.Foo.foo()
         end
         """)
 
-        File.write!("apps/bar/lib/x.ex", """
-        defmodule Bar.X do
-          def x, do: Bar.Foo.u()
-        end
-        """)
-
-        Mix.Project.in_project(:bar, "apps/bar", fn _ ->
+        Mix.Project.in_project(:bar, "apps/bar", [build_path: Path.expand("_build")], fn _ ->
           Mix.Task.run("compile")
           Mix.shell().flush()
 
-          for opts <- [[], ["--include-siblings"]] do
-            assert_raise Mix.Error, "Too many cycles (found: 1, permitted: 0)", fn ->
-              Mix.Tasks.Xref.run(~w[graph --format cycles --fail-above 0] ++ opts)
-            end
+          Mix.Tasks.Xref.run(~w[graph --include-siblings --format plain --source lib/x.ex])
 
-            assert receive_until_no_messages([]) == """
-                   1 cycles found. Showing them in decreasing size:
+          assert receive_until_no_messages([]) == """
+                 lib/x.ex
+                 `-- ../foo/lib/foo.ex (compile)
+                 """
 
-                   Cycle of length 3 (1 compile):
+          assert_raise Mix.Error, "Too many cycles (found: 1, permitted: 0)", fn ->
+            Mix.Tasks.Xref.run(~w[graph --include-siblings --format cycles --fail-above 0])
+          end
 
-                       lib/foo.ex (compile)
-                       lib/x.ex
-                       lib/y.ex
+          assert receive_until_no_messages([]) =~ "Cycle of length 2 (1 compile)"
+        end)
 
-                   """
+        Mix.Project.in_project(:umbrella, ".", fn _ ->
+          Mix.Tasks.Xref.run(
+            ~w[graph --no-compile --format cycles --exclude apps/bar/lib/y.ex --fail-above 0]
+          )
+
+          assert_received {:mix_shell, :info, ["No cycles found"]}
+
+          assert_raise Mix.Error, "Sinks could not be found: lib/x.ex", fn ->
+            Mix.Tasks.Xref.run(~w[graph --no-compile --sink lib/x.ex])
           end
         end)
       end)

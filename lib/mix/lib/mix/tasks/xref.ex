@@ -409,16 +409,9 @@ defmodule Mix.Tasks.Xref do
       lib/a.ex
       └── lib/b.ex (compile)
 
-  If you have an umbrella application, we also recommend using the
-  `--include-siblings` flag to see the dependencies from sibling
-  applications. When invoked at the umbrella root, the `graph`
-  command lists files from all umbrella children relative to the umbrella
-  root (for example, `apps/foo/lib/foo.ex`). Inside a child, sibling files
-  are relative to that child (for example, `../foo/lib/foo.ex`).
-  The `--source`, `--sink`, `--exclude`, and `--group` options accept
-  these displayed paths. They also accept an app-relative path such as
-  `lib/foo.ex` when it identifies a single file. An exact match for a
-  displayed path takes precedence.
+  At the umbrella root, the graph includes all children. Inside a child,
+  use `--include-siblings` to include sibling dependencies. File paths are
+  relative to the current directory.
 
   ### Understanding the printed cycle
 
@@ -767,15 +760,13 @@ defmodule Mix.Tasks.Xref do
     {direct_filter, transitive_filter} =
       if opts[:only_direct], do: {label, :all}, else: {:all, label}
 
-    {references, paths} = file_references(direct_filter, opts)
-    write_graph(references, paths, transitive_filter, opts)
+    write_graph(file_references(direct_filter, opts), transitive_filter, opts)
   end
 
   ## Explain
 
   defp handle_explain(file, opts) do
-    {references, paths} = file_references(:all, opts)
-    file = resolve_file(file, paths)
+    references = file_references(:all, opts)
 
     if not is_map_key(references, file) do
       Mix.raise("File could not be found: #{file}")
@@ -942,13 +933,12 @@ defmodule Mix.Tasks.Xref do
 
   ## Graph
 
-  defp merge_groups(file_references, comma_separated_groups, paths) do
+  defp merge_groups(file_references, comma_separated_groups) do
     for group_paths <- comma_separated_groups,
         reduce: {file_references, %{}} do
       {file_references, aliases} ->
         group_paths
         |> String.split(",", trim: true)
-        |> Enum.map(&resolve_file(&1, paths))
         |> check_files(file_references, :group)
         |> group(file_references, aliases)
     end
@@ -1041,44 +1031,34 @@ defmodule Mix.Tasks.Xref do
           {module, module(sources: sources)} <- manifest_modules,
           source_path <- sources,
           source_entry = manifest_sources[source_path],
-          do: {module, graph_source_path(source_path, dir), source_path, source_entry}
+          do: {module, {graph_source_path(source_path, dir), source_entry}}
 
-    module_sources = Map.new(module_sources_list, fn {module, file, _, _} -> {module, file} end)
+    module_sources = Map.new(module_sources_list)
 
-    references =
-      Map.new(module_sources_list, fn {current, file, _, source_entry} ->
-        source(
-          runtime_references: runtime,
-          export_references: exports,
-          compile_references: compile
-        ) = source_entry
+    Map.new(module_sources_list, fn {current, {file, source_entry}} ->
+      source(
+        runtime_references: runtime,
+        export_references: exports,
+        compile_references: compile
+      ) = source_entry
 
-        compile_references =
-          modules_to_nodes(compile, :compile, current, file, module_sources, filter)
+      compile_references =
+        modules_to_nodes(compile, :compile, current, file, module_sources, filter)
 
-        export_references =
-          modules_to_nodes(exports, :export, current, file, module_sources, filter)
+      export_references =
+        modules_to_nodes(exports, :export, current, file, module_sources, filter)
 
-        runtime_references =
-          modules_to_nodes(runtime, nil, current, file, module_sources, filter)
+      runtime_references =
+        modules_to_nodes(runtime, nil, current, file, module_sources, filter)
 
-        references =
-          runtime_references
-          |> Map.merge(export_references)
-          |> Map.merge(compile_references)
-          |> Enum.to_list()
+      references =
+        runtime_references
+        |> Map.merge(export_references)
+        |> Map.merge(compile_references)
+        |> Enum.to_list()
 
-        {file, references}
-      end)
-
-    # Exact graph paths take precedence over app-relative names.
-    paths =
-      for {_, file, path, _} <- module_sources_list,
-          not is_map_key(references, path),
-          uniq: true,
-          do: {path, file}
-
-    {references, Enum.group_by(paths, &elem(&1, 0), &elem(&1, 1))}
+      {file, references}
+    end)
   end
 
   defp graph_source_path(path, nil), do: path
@@ -1091,7 +1071,7 @@ defmodule Mix.Tasks.Xref do
   defp modules_to_nodes(modules, label, current, file, module_sources, _filter) do
     for module <- modules,
         module != current,
-        source_path = module_sources[module],
+        {source_path, _source_entry} <- [module_sources[module]],
         file != source_path,
         do: {source_path, label},
         into: %{}
@@ -1104,25 +1084,9 @@ defmodule Mix.Tasks.Xref do
     exclude: "Excluded files"
   }
 
-  defp resolve_file(file, paths) do
-    case paths do
-      %{^file => [path]} ->
-        path
-
-      %{^file => candidates} ->
-        Mix.raise(
-          "#{file} is ambiguous, use one of: #{candidates |> Enum.sort() |> Enum.join(", ")}"
-        )
-
-      %{} ->
-        file
-    end
-  end
-
-  defp get_files(what, opts, file_references, aliases, paths) do
+  defp get_files(what, opts, file_references, aliases) do
     files =
-      for path <- Keyword.get_values(opts, what) do
-        file = resolve_file(path, paths)
+      for file <- Keyword.get_values(opts, what) do
         Map.get(aliases, file, file)
       end
 
@@ -1141,15 +1105,14 @@ defmodule Mix.Tasks.Xref do
     if files == [], do: nil, else: files
   end
 
-  defp write_graph(all_references, paths, filter, opts) do
-    {all_references, aliases} =
-      merge_groups(all_references, Keyword.get_values(opts, :group), paths)
+  defp write_graph(all_references, filter, opts) do
+    {all_references, aliases} = merge_groups(all_references, Keyword.get_values(opts, :group))
 
     all_references =
-      exclude(all_references, get_files(:exclude, opts, all_references, aliases, paths))
+      exclude(all_references, get_files(:exclude, opts, all_references, aliases))
 
-    sources = get_files(:source, opts, all_references, aliases, paths)
-    sinks = get_files(:sink, opts, all_references, aliases, paths)
+    sources = get_files(:source, opts, all_references, aliases)
+    sinks = get_files(:sink, opts, all_references, aliases)
 
     file_references =
       cond do
