@@ -16,6 +16,7 @@ defmodule Module.Behaviour do
   @doc false
   def check_behaviours_and_impls(module, file, line, behaviours, impls, all_definitions) do
     context = check_behaviours(context(module, file, line), behaviours)
+    all_callbacks = context.callbacks
 
     context =
       if impls != [] do
@@ -26,7 +27,7 @@ defmodule Module.Behaviour do
         context
       end
 
-    context = check_callbacks(context, all_definitions)
+    context = check_callbacks(context, all_callbacks, all_definitions)
 
     context.warnings
   end
@@ -86,8 +87,8 @@ defmodule Module.Behaviour do
     put_in(context.callbacks[callback], [new_callback | callbacks])
   end
 
-  defp check_callbacks(context, all_definitions) do
-    for {callback, callbacks} <- context.callbacks,
+  defp check_callbacks(context, all_callbacks, all_definitions) do
+    for {callback, callbacks} <- all_callbacks,
         {kind, behaviour, optional?} <- callbacks,
         reduce: context do
       context ->
