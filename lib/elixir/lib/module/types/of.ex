@@ -411,38 +411,44 @@ defmodule Module.Types.Of do
   def closed_map(pairs, expected, stack, context, of_fun) do
     {pairs_types, context} = pairs(pairs, expected, stack, context, of_fun)
 
-    {dynamic?, domain, single, multiple} =
-      Enum.reduce(pairs_types, {false, [], [], []}, fn
-        {pos_neg_domain, dynamic_pair?, value_type}, {dynamic?, domain, single, multiple} ->
+    # We traverse the keys in order, as later keys override previous ones.
+    # `atom_type` is the union of all values written to domain keys that
+    # include atoms, as any atom key that is not a field may hold them.
+    {dynamic?, domain, _atom_type, fields} =
+      Enum.reduce(pairs_types, {false, [], none(), %{}}, fn
+        {pos_neg_domain, dynamic_pair?, value_type}, {dynamic?, domain, atom_type, fields} ->
           dynamic? = dynamic? or dynamic_pair?
 
           case pos_neg_domain do
-            # A single atom key becomes a field. Because a multiple key
-            # may override single keys, we can only collect single keys
-            # while there are no multiples.
-            {[key], [], []} when multiple == [] ->
-              {dynamic?, domain, [{key, {value_type, false}} | single], multiple}
+            # A single atom key is always set, overriding previous values.
+            {[key], [], []} ->
+              {dynamic?, domain, atom_type, Map.put(fields, key, {value_type, false})}
 
-            # If the key is one of several atoms, we track all alternatives:
+            # If the key is one of several atoms (or other domain keys),
+            # each atom may be set, so they all become optional:
             #
             #     %{foo_or_bar => :baz}
-            #     #=> %{foo: :baz} or %{bar: :baz}
-            #
-            {[_ | _] = pos, [], []} ->
-              {dynamic?, domain, single, [{pos, value_type, false} | multiple]}
-
-            # If the key is made of atoms and other domain keys, we track
-            # each atom as an alternative, as well as none of them:
+            #     #=> %{foo: if_set(:baz), bar: if_set(:baz)}
             #
             #     %{foo_or_integer => :baz}
-            #     #=> %{foo: :baz} or %{integer() => :baz}
+            #     #=> %{integer() => :baz, foo: if_set(:baz)}
             #
             {[_ | _] = pos, [], domain_keys} ->
-              domain = [{domain_keys, value_type} | domain]
-              {dynamic?, domain, single, [{pos, value_type, true} | multiple]}
+              fields =
+                Enum.reduce(pos, fields, fn key, fields ->
+                  case fields do
+                    %{^key => {old_type, optional?}} ->
+                      Map.put(fields, key, {opt_union(old_type, value_type), optional?})
+
+                    %{} ->
+                      Map.put(fields, key, {opt_union(atom_type, value_type), true})
+                  end
+                end)
+
+              {dynamic?, add_domain(domain, domain_keys, value_type), atom_type, fields}
 
             # If atom is included in domain keys, it unions all previous
-            # single and multiple, except the ones negated:
+            # fields, except the ones negated:
             #
             #     %{foo: :bar, term() => :baz}
             #     #=> %{foo: :bar or :baz, term() => :baz}
@@ -459,75 +465,35 @@ defmodule Module.Types.Of do
             #     %{term() => :bar, not :foo => :baz}
             #     #=> %{term() => :bar or :baz, foo: if_set(:bar)}
             #
-            # In case we are dealing with multiple keys, we always merge the
-            # domain. A more precise approach would be to postpone doing so
-            # until the cartesian map is distributed but those should be very
-            # uncommon.
             {[], negs, domain_keys} ->
+              domain = add_domain(domain, domain_keys, value_type)
+
               if :atom in domain_keys do
-                {single, multiple} = union_negated(negs, value_type, domain, single, multiple)
-                {dynamic?, [{domain_keys, value_type} | domain], single, multiple}
+                fields =
+                  Map.new(fields, fn {key, {old_type, optional?}} = pair ->
+                    if key in negs,
+                      do: pair,
+                      else: {key, {opt_union(old_type, value_type), optional?}}
+                  end)
+
+                fields =
+                  Enum.reduce(negs, fields, fn key, fields ->
+                    Map.put_new(fields, key, {atom_type, true})
+                  end)
+
+                {dynamic?, domain, opt_union(atom_type, value_type), fields}
               else
-                {dynamic?, [{domain_keys, value_type} | domain], single, multiple}
+                {dynamic?, domain, atom_type, fields}
               end
           end
       end)
 
-    non_multiple = Enum.reverse(single, domain)
-
-    map =
-      case Enum.reverse(multiple) do
-        [] ->
-          closed_map(non_multiple)
-
-        multiple ->
-          for product <- cartesian_map(multiple) do
-            closed_map(non_multiple ++ product)
-          end
-          |> Enum.reduce(&opt_union/2)
-      end
-
+    map = closed_map(domain ++ Map.to_list(fields))
     {if(dynamic?, do: dynamic(map), else: map), context}
   end
 
-  defp union_negated([], new_type, _domain, single, multiple) do
-    single =
-      Enum.map(single, fn
-        {key, {old_type, optional?}} ->
-          {key, {opt_union(old_type, new_type), optional?}}
-      end)
-
-    multiple =
-      Enum.map(multiple, fn {keys, old_type, optional?} ->
-        {keys, opt_union(old_type, new_type), optional?}
-      end)
-
-    {single, multiple}
-  end
-
-  defp union_negated(negated, new_type, domain, single, multiple) do
-    {single, matched} =
-      Enum.map_reduce(single, [], fn
-        {key, {old_type, optional?}}, matched ->
-          if key in negated do
-            {{key, {old_type, optional?}}, [key | matched]}
-          else
-            {{key, {opt_union(old_type, new_type), optional?}}, matched}
-          end
-      end)
-
-    multiple =
-      Enum.map(multiple, fn {keys, old_type, optional?} ->
-        {keys, opt_union(old_type, new_type), optional?}
-      end)
-
-    previous_type =
-      Enum.reduce(domain, none(), fn {domain_keys, value_type}, acc ->
-        if :atom in domain_keys, do: opt_union(acc, value_type), else: acc
-      end)
-
-    {Enum.map(negated -- matched, fn key -> {key, {previous_type, true}} end) ++ single, multiple}
-  end
+  defp add_domain(domain, [], _value_type), do: domain
+  defp add_domain(domain, domain_keys, value_type), do: [{domain_keys, value_type} | domain]
 
   defp pairs(pairs, expected, stack, context, of_fun) do
     Enum.map_reduce(pairs, context, fn {key, value}, context ->
@@ -562,18 +528,6 @@ defmodule Module.Types.Of do
       end
 
     {pos_neg_domain, gradual?(key_type), context}
-  end
-
-  defp cartesian_map(lists) do
-    case lists do
-      [] ->
-        [[]]
-
-      [{keys, type, optional?} | tail] ->
-        products = cartesian_map(tail)
-        pairs = for key <- keys, product <- products, do: [{key, {type, false}} | product]
-        if optional?, do: products ++ pairs, else: pairs
-    end
   end
 
   @doc """
