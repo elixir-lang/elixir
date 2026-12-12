@@ -5259,6 +5259,12 @@ defmodule Module.Types.DescrTest do
       assert atom([:a, :b]) |> to_quoted_string() == ":a or :b"
       assert opt_difference(atom(), atom([:a])) |> to_quoted_string() == "atom() and not :a"
 
+      assert opt_difference(atom(), atom([:a, :b])) |> to_quoted_string() ==
+               "atom() and not (:a or :b)"
+
+      assert opt_difference(atom(), atom([true, false, :a])) |> to_quoted_string() ==
+               "atom() and not (:a or boolean())"
+
       assert atom([Elixir]) |> to_quoted_string() == "Elixir"
       assert atom([Foo.Bar]) |> to_quoted_string() == "Foo.Bar"
     end
