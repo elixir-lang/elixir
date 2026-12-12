@@ -1259,13 +1259,9 @@ defmodule Module.Types.ExprTest do
                )
              )
              |> equal?(
-               closed_map(foo: {atom([:second]), false})
-               |> opt_union(closed_map(bar: {atom([:second]), false}))
-               |> opt_union(
-                 closed_map(foo: {atom([:first]), false}, bar: {atom([:second]), false})
-               )
-               |> opt_union(
-                 closed_map(bar: {atom([:first]), false}, foo: {atom([:second]), false})
+               closed_map(
+                 foo: {atom([:first, :second]), true},
+                 bar: {atom([:first, :second]), true}
                )
              )
     end
@@ -1298,7 +1294,7 @@ defmodule Module.Types.ExprTest do
              ) ==
                closed_map([{domain_key(:integer), atom([:baz])}, foo: {atom([:bar]), false}])
 
-      # Multiple keys are fully overridden for simplicity
+      # Multiple keys are optional
       assert typecheck!(
                [arg],
                (
@@ -1307,10 +1303,27 @@ defmodule Module.Types.ExprTest do
                  %{foo_or_bar => :old, key => :new}
                )
              ) ==
-               opt_union(
-                 closed_map([{domain_key(:integer), atom([:new])}, foo: {atom([:old]), false}]),
-                 closed_map([{domain_key(:integer), atom([:new])}, bar: {atom([:old]), false}])
+               closed_map([
+                 {domain_key(:integer), atom([:new])},
+                 foo: {atom([:old]), true},
+                 bar: {atom([:old]), true}
+               ])
+    end
+
+    test "creating maps with several atom keys after domain keys" do
+      assert typecheck!(
+               [arg1, arg2],
+               (
+                 key = String.to_atom(arg1)
+                 foo_or_bar = if String.starts_with?(arg2, "0"), do: :foo, else: :bar
+                 %{key => :first, foo_or_bar => :second}
                )
+             ) ==
+               closed_map([
+                 {domain_key(:atom), atom([:first])},
+                 foo: {atom([:first, :second]), true},
+                 bar: {atom([:first, :second]), true}
+               ])
     end
 
     test "creating maps with keys that may be atoms or other domain keys" do
