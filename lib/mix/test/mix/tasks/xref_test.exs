@@ -1277,12 +1277,12 @@ defmodule Mix.Tasks.XrefTest do
                  Cycles: 0
 
                  Top 2 files with most outgoing dependencies:
-                   * lib/bar.ex (1)
-                   * lib/foo.ex (0)
+                   * apps/bar/lib/bar.ex (1)
+                   * apps/foo/lib/foo.ex (0)
 
                  Top 2 files with most incoming dependencies:
-                   * lib/foo.ex (1)
-                   * lib/bar.ex (0)
+                   * apps/foo/lib/foo.ex (1)
+                   * apps/bar/lib/bar.ex (0)
 
                  No compile-connected files found
                  """
@@ -1317,10 +1317,10 @@ defmodule Mix.Tasks.XrefTest do
 
                  Top 2 files with most outgoing dependencies:
                    * lib/bar.ex (1)
-                   * lib/foo.ex (0)
+                   * ../foo/lib/foo.ex (0)
 
                  Top 2 files with most incoming dependencies:
-                   * lib/foo.ex (1)
+                   * ../foo/lib/foo.ex (1)
                    * lib/bar.ex (0)
 
                  No compile-connected files found
@@ -1331,6 +1331,63 @@ defmodule Mix.Tasks.XrefTest do
           assert receive_until_no_messages([]) == """
                  lib/bar.ex (runtime)
                  """
+        end)
+      end)
+    end
+
+    test "distinguishes same-path files across umbrella applications" do
+      Mix.Project.pop()
+
+      in_fixture("umbrella_dep/deps/umbrella", fn ->
+        File.write!("apps/bar/lib/foo.ex", """
+        defmodule Bar.Foo do
+          @v Bar.Y.y()
+          def foo, do: {@v, Bar.X.x()}
+        end
+        """)
+
+        File.write!("apps/bar/lib/x.ex", """
+        defmodule Bar.X do
+          @v Foo.foo()
+          def x, do: @v
+        end
+        """)
+
+        File.write!("apps/bar/lib/y.ex", """
+        defmodule Bar.Y do
+          def y, do: 1
+          def foo, do: Bar.Foo.foo()
+        end
+        """)
+
+        Mix.Project.in_project(:bar, "apps/bar", [build_path: Path.expand("_build")], fn _ ->
+          Mix.Task.run("compile")
+          Mix.shell().flush()
+
+          Mix.Tasks.Xref.run(~w[graph --include-siblings --format plain --source lib/x.ex])
+
+          assert receive_until_no_messages([]) == """
+                 lib/x.ex
+                 `-- ../foo/lib/foo.ex (compile)
+                 """
+
+          assert_raise Mix.Error, "Too many cycles (found: 1, permitted: 0)", fn ->
+            Mix.Tasks.Xref.run(~w[graph --include-siblings --format cycles --fail-above 0])
+          end
+
+          assert receive_until_no_messages([]) =~ "Cycle of length 2 (1 compile)"
+        end)
+
+        Mix.Project.in_project(:umbrella, ".", fn _ ->
+          Mix.Tasks.Xref.run(
+            ~w[graph --no-compile --format cycles --exclude apps/bar/lib/y.ex --fail-above 0]
+          )
+
+          assert_received {:mix_shell, :info, ["No cycles found"]}
+
+          assert_raise Mix.Error, "Sinks could not be found: lib/x.ex", fn ->
+            Mix.Tasks.Xref.run(~w[graph --no-compile --sink lib/x.ex])
+          end
         end)
       end)
     end
