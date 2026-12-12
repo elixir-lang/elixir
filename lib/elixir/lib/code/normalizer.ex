@@ -209,21 +209,26 @@ defmodule Code.Normalizer do
     end
   end
 
-  # Module attributes
-  defp do_normalize({:@, meta, [{name, name_meta, [value]}]}, state) do
-    value =
-      cond do
-        keyword?(value) and value != [] ->
-          normalize_kw_args(value, state, 0)
+  # Module attributes (those with do-end blocks are normalized as regular calls)
+  defp do_normalize({:@, meta, [{name, name_meta, [value]}]} = quoted, state)
+       when is_atom(name) and is_list(name_meta) do
+    if Keyword.has_key?(name_meta, :do) do
+      normalize_call(quoted, state)
+    else
+      value =
+        cond do
+          keyword?(value) and value != [] ->
+            normalize_kw_args(value, state, 0)
 
-        is_list(value) ->
-          normalize_literal(value, meta, state)
+          is_list(value) ->
+            normalize_literal(value, meta, state)
 
-        true ->
-          do_normalize(value, state)
-      end
+          true ->
+            do_normalize(value, state)
+        end
 
-    {:@, meta, [{name, name_meta, [value]}]}
+      {:@, meta, [{name, name_meta, [value]}]}
+    end
   end
 
   # Regular blocks
@@ -294,36 +299,63 @@ defmodule Code.Normalizer do
 
   # Lists
   defp normalize_literal(list, meta, state) when is_list(list) do
-    if list != [] and List.ascii_printable?(list) do
-      # It's a charlist, we normalize it as a ~C sigil
-      string =
-        if state.escape do
-          {iolist, _} = Code.Identifier.escape(IO.chardata_to_string(list), nil)
-          IO.iodata_to_binary(iolist)
-        else
-          List.to_string(list)
-        end
+    cond do
+      Keyword.get(meta, :delimiter) in ["'", "'''"] ->
+        normalize_charlist(list, meta, state)
 
-      meta = patch_meta_line([delimiter: "\""], state.parent_meta)
+      list != [] and List.ascii_printable?(list) ->
+        normalize_sigil_charlist(list, state)
 
-      {:sigil_c, meta, [{:<<>>, [], [string]}, []]}
-    else
-      meta =
-        if line = state.parent_meta[:line] do
-          meta
-          |> Keyword.put_new(:closing, line: line)
-          |> patch_meta_line(state.parent_meta)
-        else
-          meta
-        end
-
-      {:__block__, meta, [normalize_kw_args(list, state, keyword_start(list))]}
+      true ->
+        normalize_list(list, meta, state)
     end
   end
 
   # Probably an invalid value, wrap it and send it upstream
   defp normalize_literal(quoted, meta, _state) do
     {:__block__, meta, [quoted]}
+  end
+
+  # Charlists annotated with their delimiter are kept as is
+  defp normalize_charlist(list, meta, state) do
+    meta = patch_meta_line(meta, state.parent_meta)
+
+    list =
+      if state.escape do
+        {iolist, _} = Code.Identifier.escape(List.to_string(list), nil)
+        iolist |> IO.iodata_to_binary() |> String.to_charlist()
+      else
+        list
+      end
+
+    {:__block__, meta, [list]}
+  end
+
+  # Other printable charlists are normalized as a ~c sigil
+  defp normalize_sigil_charlist(list, state) do
+    string =
+      if state.escape do
+        {iolist, _} = Code.Identifier.escape(IO.chardata_to_string(list), nil)
+        IO.iodata_to_binary(iolist)
+      else
+        List.to_string(list)
+      end
+
+    meta = patch_meta_line([delimiter: "\""], state.parent_meta)
+    {:sigil_c, meta, [{:<<>>, [], [string]}, []]}
+  end
+
+  defp normalize_list(list, meta, state) do
+    meta =
+      if line = state.parent_meta[:line] do
+        meta
+        |> Keyword.put_new(:closing, line: line)
+        |> patch_meta_line(state.parent_meta)
+      else
+        meta
+      end
+
+    {:__block__, meta, [normalize_kw_args(list, state, keyword_start(list))]}
   end
 
   defp normalize_call({form, meta, args}, state) do

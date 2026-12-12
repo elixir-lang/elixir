@@ -175,6 +175,16 @@ defmodule Code.Normalizer.FormatterASTTest do
     end
   end
 
+  describe "module attributes" do
+    test "with do-end blocks" do
+      assert_same ~S"""
+      @foo do
+        1
+      end
+      """
+    end
+  end
+
   describe "charlists" do
     test "without escapes" do
       assert_same ~S[~c""]
@@ -201,6 +211,16 @@ defmodule Code.Normalizer.FormatterASTTest do
 
     test "with escape and interpolation" do
       assert_same ~S[~c'one\n\'#{2}\'\nthree']
+    end
+
+    test "with single quotes" do
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        assert_same ~S"'foo'"
+        assert_same ~S"x = 'é'"
+        assert_same ~S"'one #{2} three'"
+        assert_same ~S"@foo 'é'"
+        assert_same ~S"@(@'#{1}')"
+      end)
     end
   end
 
