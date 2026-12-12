@@ -1534,7 +1534,9 @@ defmodule Module.Types.Descr do
       {:atom, [], []}
     else
       atom_to_quoted({:union, a})
-      |> Kernel.then(&{:and, [], [{:atom, [], []}, {:not, [], &1}]})
+      |> Enum.sort()
+      |> quoted_union()
+      |> Kernel.then(&{:and, [], [{:atom, [], []}, {:not, [], [&1]}]})
     end
     |> List.wrap()
   end
