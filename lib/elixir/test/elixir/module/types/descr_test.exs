@@ -2263,6 +2263,12 @@ defmodule Module.Types.DescrTest do
       refute singleton?(non_empty_list(atom([:foo])))
     end
 
+    test "recursive" do
+      x = recursive(:x, %{x: {:or, atom([nil]), {:tuple, [integer(), {:var, :x}]}}})
+      refute singleton?(tuple([atom([:file]), x]))
+      refute singleton?(closed_map(key: {x, false}))
+    end
+
     @disguised_empty_map closed_map(key: {atom([:value]), false})
                          |> bare_difference(
                            open_map(key: {atom(), false}, optional: {atom(), true})

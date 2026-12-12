@@ -705,6 +705,7 @@ defmodule Module.Types.Descr do
   defp static_singleton?(:term), do: false
   defp static_singleton?(%{list: _}), do: false
   defp static_singleton?(%{fun: _}), do: false
+  defp static_singleton?({_, _, _}), do: false
   defp static_singleton?(descr), do: each_singleton?(descr, [:atom, :bitmap, :map, :tuple], false)
 
   defp each_singleton?(descr, [key | keys], acc) do
