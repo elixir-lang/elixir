@@ -409,11 +409,9 @@ defmodule Mix.Tasks.Xref do
       lib/a.ex
       └── lib/b.ex (compile)
 
-  If you have an umbrella application, we also recommend using the
-  `--include-siblings` flag to see the dependencies from sibling
-  applications. When invoked at the umbrella root, the `graph`
-  command will list all files from all umbrella children, without
-  any namespacing.
+  At the umbrella root, the graph includes all children. Inside a child,
+  use `--include-siblings` to include sibling dependencies. File paths are
+  relative to the current directory.
 
   ### Understanding the printed cycle
 
@@ -594,7 +592,7 @@ defmodule Mix.Tasks.Xref do
           }
         ]
   def calls(opts \\ []) do
-    for manifest <- manifests(opts),
+    for {manifest, _dir} <- manifests(opts),
         {source, source(modules: modules)} <- read_manifest(manifest) |> elem(1),
         module <- modules,
         call <- collect_calls(source, module),
@@ -701,7 +699,7 @@ defmodule Mix.Tasks.Xref do
     module = parse_module(module)
 
     file_callers =
-      for manifest <- manifests(opts),
+      for {manifest, _dir} <- manifests(opts),
           {source_path, source_entry} <- read_manifest(manifest) |> elem(1),
           reference = reference(module, source_entry),
           do: {source_path, reference}
@@ -1028,12 +1026,12 @@ defmodule Mix.Tasks.Xref do
 
   defp file_references(filter, opts) do
     module_sources_list =
-      for manifest_path <- manifests(opts),
+      for {manifest_path, dir} <- manifests(opts),
           {manifest_modules, manifest_sources} = read_manifest(manifest_path),
           {module, module(sources: sources)} <- manifest_modules,
           source_path <- sources,
           source_entry = manifest_sources[source_path],
-          do: {module, {source_path, source_entry}}
+          do: {module, {graph_source_path(source_path, dir), source_entry}}
 
     module_sources = Map.new(module_sources_list)
 
@@ -1062,6 +1060,9 @@ defmodule Mix.Tasks.Xref do
       {file, references}
     end)
   end
+
+  defp graph_source_path(path, nil), do: path
+  defp graph_source_path(path, dir), do: Path.absname(path, dir)
 
   defp modules_to_nodes(_, label, _, _, _, filter) when filter != :all and label != filter do
     %{}
@@ -1578,22 +1579,27 @@ defmodule Mix.Tasks.Xref do
   end
 
   defp manifests(opts) do
-    siblings =
+    deps =
       cond do
         Mix.Project.umbrella?() ->
-          for %{opts: opts} <- Mix.Dep.Umbrella.cached(),
-              do: Path.join([opts[:build], ".mix", @manifest])
+          Mix.Dep.Umbrella.cached()
 
         opts[:include_siblings] ->
-          for %{scm: Mix.SCM.Path, opts: opts} <- Mix.Dep.cached(),
+          for %{scm: Mix.SCM.Path, opts: opts} = dep <- Mix.Dep.cached(),
               opts[:in_umbrella],
-              do: Path.join([opts[:build], ".mix", @manifest])
+              do: dep
 
         true ->
           []
       end
 
-    [Path.join(Mix.Project.manifest_path(), @manifest) | siblings]
+    siblings =
+      for %{opts: opts} <- deps do
+        {Path.join([opts[:build], ".mix", @manifest]),
+         Path.relative_to_cwd(opts[:dest], force: true)}
+      end
+
+    [{Path.join(Mix.Project.manifest_path(), @manifest), nil} | siblings]
   end
 
   defp check_failure(found, count, max_count)

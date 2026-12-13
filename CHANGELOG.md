@@ -27,6 +27,7 @@ The following bug fixes may break applications relying on the broken behaviour:
   * [Kernel] `pop_in/1` and `pop_in/2` only pop the last entry in the path. Custom `Access` implementations and accessor functions must handle `:skip`, which is returned when the path goes through a `nil` value
   * [Kernel] Preserve the previous selection when `import` is given `:except`, instead of adding entries that were not previously imported
   * [Kernel] Always reset the previous selection when `import` is given `:only`, including `only: :functions`, `only: :macros`, and `only: :sigils` combined with `:except`
+  * [mix xref graph] Distinguish files with the same path in different umbrella applications. Graph output and file options now use paths relative to the current directory
 
 #### Mix
 
