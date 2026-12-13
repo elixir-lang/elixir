@@ -575,12 +575,13 @@ defmodule Code.Formatter do
     quoted_to_algebra(ast, context, %{state | migrate_call_parens_on_pipe: false})
   end
 
-  # ..
+  # The nullary range is only kept as is inside delimiters, such as
+  # foo(..) and foo[..], as elsewhere it may be read as a binary operator
   defp quoted_to_algebra_without_comments({:.., _meta, []}, context, state) do
-    if context in [:no_parens_arg, :no_parens_one_arg] do
-      {"(..)", state}
-    else
+    if context in [:parens_arg, :parens_one_arg] do
       {"..", state}
+    else
+      {"(..)", state}
     end
   end
 
@@ -930,6 +931,11 @@ defmodule Code.Formatter do
        when is_atom(fun) do
     meta = Keyword.put_new_lazy(meta, :closing, fn -> [line: meta[:line]] end)
     quoted_to_algebra({call, meta, []}, context, state)
+  end
+
+  # (..) = right
+  defp binary_operand_to_algebra({:.., _, []}, _context, state, _op, _info, _side, _nesting) do
+    {"(..)", state}
   end
 
   defp binary_operand_to_algebra(operand, context, state, parent_op, parent_info, side, nesting) do

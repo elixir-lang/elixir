@@ -13,26 +13,35 @@ defmodule Code.Formatter.OperatorsTest do
   @medium_length [line_length: 20]
 
   describe "nullary" do
-    test "formats symbol operators" do
-      assert_same ".."
-    end
+    test "is kept as is inside delimiters" do
+      assert_same "foo(..)"
+      assert_same "foo(bar, ..)"
+      assert_same "foo[..]"
+      assert_same "foo(key: ..)"
+      assert_same "[.., :ok]"
+      assert_same "{.., :ok}"
+      assert_same "%{key: ..}"
 
-    test "combines with unary and binary operators" do
-      assert_same "not .."
-      assert_same "left = .."
-      assert_same ".. = right"
-    end
-
-    test "is wrapped in parentheses on ambiguous calls" do
-      assert_same "require (..)"
-      assert_same "require foo, (..)"
-      assert_same "require (..), bar"
       assert_same "require(..)"
       assert_same "require(foo, ..)"
       assert_same "require(.., bar)"
-
       assert_same "assert [.., :ok]"
       assert_same "assert {.., :ok}"
+    end
+
+    test "is wrapped in parentheses elsewhere" do
+      assert_format "..", "(..)"
+      assert_format "..;..", "(..)\n(..)"
+      assert_format "not ..", "not (..)"
+      assert_format "left = ..", "left = (..)"
+      assert_format ".. = right", "(..) = right"
+      assert_format "0..\n..", "0..(..)"
+      assert_same "(..)..0"
+      assert_format "left\n(.. |> right)", "left\n(..) |> right"
+
+      assert_same "require (..)"
+      assert_same "require foo, (..)"
+      assert_same "require (..), bar"
       assert_same "assert (..) == 0..-1//1"
       assert_same "assert 0..-1//1 == (..)"
 
