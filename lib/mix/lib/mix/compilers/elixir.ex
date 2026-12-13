@@ -1621,22 +1621,30 @@ defmodule Mix.Compilers.Elixir do
         # is a map of %{module => record}). This is fine because we only care about the keys.
         # Protocols whose implementations were added or removed are consolidated again, so
         # they are considered changed as well.
+        changed_protocols = changed_protocols(state.consolidation, modules, pending_modules)
+
         changed_modules =
           modules
           |> Map.merge(stale_modules)
-          |> Map.merge(changed_protocols(state.consolidation, modules, pending_modules))
+          |> Map.merge(changed_protocols)
 
         # Now we do a simple pass finding anything that directly depends on the modules that
         # changed. We don't need to compute a fixpoint, because now only the directly affected
-        # matter.
+        # matter. Since references to modules in the same file are not stored, we also check
+        # the modules defined by each file against changed protocols, as those are the only
+        # modules that change without their files being compiled again.
         {sources, runtime_modules} =
           Enum.reduce(sources, {sources, []}, fn
             {source_path, source_entry}, {acc_sources, acc_modules} ->
-              source(export_references: export_refs, runtime_references: runtime_refs) =
-                source_entry
+              source(
+                export_references: export_refs,
+                runtime_references: runtime_refs,
+                modules: source_modules
+              ) = source_entry
 
               if has_any_key?(changed_modules, export_refs) or
-                   has_any_key?(changed_modules, runtime_refs) do
+                   has_any_key?(changed_modules, runtime_refs) or
+                   has_any_key?(changed_protocols, source_modules) do
                 acc_sources =
                   Map.replace!(
                     acc_sources,
@@ -1645,7 +1653,7 @@ defmodule Mix.Compilers.Elixir do
                   )
 
                 new_modules =
-                  Enum.reject(source(source_entry, :modules), &Map.has_key?(changed_modules, &1))
+                  Enum.reject(source_modules, &Map.has_key?(changed_modules, &1))
 
                 {acc_sources, new_modules ++ acc_modules}
               else

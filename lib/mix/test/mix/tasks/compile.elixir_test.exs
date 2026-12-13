@@ -2416,10 +2416,14 @@ defmodule Mix.Tasks.Compile.ElixirTest do
         File.mkdir_p!("lib")
         assert Mix.Task.run("compile")
 
-        # Define a local protocol and a runtime caller
+        # Define a local protocol and runtime callers, in the same file and in another file
         File.write!("lib/protocol.ex", """
         defprotocol Compile.Protocol do
           def foo(a, b)
+        end
+
+        defmodule Compile.Protocol.LocalCaller do
+          def run, do: Compile.Protocol.foo(1, 2)
         end
         """)
 
@@ -2432,7 +2436,7 @@ defmodule Mix.Tasks.Compile.ElixirTest do
         message = "the Compile.Protocol protocol was not yet implemented for any type"
 
         assert capture_io(:stderr, fn ->
-                 assert {:ok, [_]} = Mix.Tasks.Compile.Elixir.run([])
+                 assert {:ok, [_, _]} = Mix.Tasks.Compile.Elixir.run([])
                end) =~ message
 
         purge_protocol(Compile.Protocol)
@@ -2456,7 +2460,7 @@ defmodule Mix.Tasks.Compile.ElixirTest do
         File.rm!("lib/impl.ex")
 
         assert capture_io(:stderr, fn ->
-                 assert {:ok, [_]} = Mix.Tasks.Compile.Elixir.run([])
+                 assert {:ok, [_, _]} = Mix.Tasks.Compile.Elixir.run([])
                end) =~ message
 
         purge_protocol(Compile.Protocol)
