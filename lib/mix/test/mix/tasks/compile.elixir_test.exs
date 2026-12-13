@@ -2551,6 +2551,55 @@ defmodule Mix.Tasks.Compile.ElixirTest do
       end)
     end
 
+    test "with path deps protocols", context do
+      in_tmp(context.test, fn ->
+        File.mkdir_p!("path_dep/lib")
+
+        File.write!("path_dep/mix.exs", """
+        defmodule PathDep.MixProject do
+          use Mix.Project
+
+          def project do
+            [app: :path_dep, version: "0.1.0"]
+          end
+        end
+        """)
+
+        File.write!("path_dep/lib/protocol.ex", """
+        defprotocol PathDep.Protocol do
+          def foo(a)
+        end
+
+        defimpl PathDep.Protocol, for: Integer do
+          def foo(a), do: a
+        end
+        """)
+
+        File.mkdir_p!("lib")
+        File.write!("lib/a.ex", "defmodule A, do: def(a, do: PathDep.Protocol.foo(1))")
+        File.write!("lib/b.ex", "defmodule B, do: def(b, do: 1)")
+
+        Mix.ProjectStack.post_config(deps: [{:path_dep, path: "path_dep"}])
+        Mix.Project.push(MixTest.Case.Sample)
+        Mix.Task.run("compile")
+
+        consolidated = "_build/dev/lib/sample/consolidated/Elixir.PathDep.Protocol.beam"
+        assert File.regular?(consolidated)
+
+        # The dependency was compiled before our last compilation,
+        # so its manifest is not read when checking for stale modules
+        File.touch!("_build/dev/lib/path_dep/.mix/compile.elixir", @old_time)
+        File.write!("lib/b.ex", "defmodule B, do: def(b, do: 2)")
+        ensure_touched("lib/b.ex", "_build/dev/lib/sample/.mix/compile.elixir")
+
+        assert {:ok, []} = Mix.Tasks.Compile.Elixir.run([])
+        assert File.regular?(consolidated)
+      end)
+    after
+      purge_protocol(PathDep.Protocol)
+      purge([A, B, PathDep.Protocol.Integer, PathDep.MixProject])
+    end
+
     test "keep relative path to their source" do
       in_fixture("no_mixfile", fn ->
         Mix.Project.push(MixTest.Case.Sample)
