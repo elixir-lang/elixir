@@ -842,6 +842,12 @@ defmodule Code.Formatter.OperatorsTest do
       assert_format "@(Foo.Bar).Baz", "(@(Foo.Bar)).Baz"
     end
 
+    test "with @ as a variable" do
+      assert_same "@(@@foo)"
+      assert_format "@@/x", "@@ / x"
+      assert_format "@@@/x", "@@@ / x"
+    end
+
     test "with next break fits" do
       attribute = ~S'''
       @doc """

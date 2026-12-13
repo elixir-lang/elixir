@@ -2403,11 +2403,18 @@ defmodule Code.Formatter do
   end
 
   defp module_attribute_read?({:@, _, [{var, _, var_context}]})
-       when is_atom(var) and is_atom(var_context) do
+       when is_atom(var) and var != :@ and is_atom(var_context) do
     Macro.classify_atom(var) == :identifier
   end
 
+  # @@ and @@@ where the innermost @ is a variable, as in @@@/2,
+  # can only be written without parens, as they must precede /
+  defp module_attribute_read?({:@, _, [arg]}), do: at_variable?(arg)
   defp module_attribute_read?(_), do: false
+
+  defp at_variable?({:@, _, var_context}) when is_atom(var_context), do: true
+  defp at_variable?({:@, _, [arg]}), do: at_variable?(arg)
+  defp at_variable?(_), do: false
 
   defp integer_capture?({:&, _, [integer]}) when is_integer(integer), do: true
   defp integer_capture?(_), do: false
