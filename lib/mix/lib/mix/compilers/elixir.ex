@@ -157,7 +157,8 @@ defmodule Mix.Compilers.Elixir do
           {false, stale, update_deps_config(old_deps_config, opts)}
       end
 
-    {stale_modules, stale_exports, all_local_exports, protocols_and_impls, read_local_deps?} =
+    {stale_modules, stale_exports, all_local_exports, protocols_and_impls, unread_manifests,
+     read_local_deps?} =
       stale_local_deps(local_deps, manifest, stale, modified, timestamp, all_local_exports)
 
     prev_paths = Map.keys(all_sources)
@@ -223,6 +224,14 @@ defmodule Mix.Compilers.Elixir do
       previous_opts = set_compiler_opts(opts)
 
       try do
+        # Local dependencies which have not changed since our last compilation
+        # were not read above, but their protocols and implementations must
+        # still be given to consolidation, otherwise they are seen as removed
+        protocols_and_impls =
+          if consolidation_status == :off,
+            do: protocols_and_impls,
+            else: protocols_and_impls_from_manifests(unread_manifests, protocols_and_impls)
+
         consolidation = {consolidation_status, old_protocols_and_impls, protocols_and_impls}
 
         state = %{
@@ -923,10 +932,26 @@ defmodule Mix.Compilers.Elixir do
     # Timestamps have a resolution of seconds, so a dependency compiled within
     # the same second as our manifest may have been compiled before or after we
     # last looked at it. In those cases, we compare the md5 of its modules.
-    for %{app: app, opts: opts} <- local_deps,
-        manifest = Path.join([opts[:build], ".mix", base]),
-        dep_modified = Mix.Utils.last_modified(manifest),
-        dep_modified > 0 and dep_modified >= modified,
+    {read_deps, unread_manifests} =
+      Enum.reduce(local_deps, {[], []}, fn %{opts: opts} = dep, {read, unread} ->
+        manifest = Path.join([opts[:build], ".mix", base])
+        dep_modified = Mix.Utils.last_modified(manifest)
+
+        cond do
+          dep_modified == 0 -> {read, unread}
+          dep_modified >= modified -> {[{dep, manifest} | read], unread}
+          true -> {read, [manifest | unread]}
+        end
+      end)
+
+    {modules, exports, deps_exports, protocols_and_impls, read?} =
+      read_local_deps(Enum.reverse(read_deps), stale_modules, modified, timestamp, deps_exports)
+
+    {modules, exports, deps_exports, protocols_and_impls, unread_manifests, read?}
+  end
+
+  defp read_local_deps(read_deps, stale_modules, modified, timestamp, deps_exports) do
+    for {%{app: app, opts: opts}, manifest} <- read_deps,
         reduce: {stale_modules, stale_modules, deps_exports, protocols_and_impls(), false} do
       {modules, exports, deps_exports, protocols_and_impls, _read?} ->
         ebin = Path.join(opts[:build], "ebin")
@@ -1807,8 +1832,14 @@ defmodule Mix.Compilers.Elixir do
   Returns protocols and implementations for the given `manifest`.
   """
   def protocols_and_impls_from_paths(paths) do
-    Enum.reduce(paths, protocols_and_impls(), fn path, acc ->
-      {modules, _} = read_manifest(Path.join(path, ".mix/compile.elixir"))
+    paths
+    |> Enum.map(&Path.join(&1, ".mix/compile.elixir"))
+    |> protocols_and_impls_from_manifests(protocols_and_impls())
+  end
+
+  defp protocols_and_impls_from_manifests(manifests, protocols_and_impls) do
+    Enum.reduce(manifests, protocols_and_impls, fn manifest, acc ->
+      {modules, _} = read_manifest(manifest)
       protocols_and_impls_from_modules(modules, acc)
     end)
   end
