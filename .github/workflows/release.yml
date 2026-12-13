@@ -277,6 +277,7 @@ jobs:
     name: Upload release
     needs: [create_draft_release, build, sign, sbom]
     runs-on: ubuntu-24.04
+    concurrency: upload-release-${{ github.ref }}
 
     permissions:
       contents: write
@@ -298,20 +299,31 @@ jobs:
             tag="$GITHUB_REF_NAME"
           fi
 
-          gh release upload \
-            --repo "$GITHUB_REPOSITORY" \
-            --clobber \
-            "$tag" \
-            elixir-otp-*.zip \
-            elixir-otp-*.zip.sha{1,256}sum \
-            elixir-otp-*.zip.sigstore \
-            elixir-otp-*.exe \
-            elixir-otp-*.exe.sha{1,256}sum \
-            elixir-otp-*.exe.sigstore \
-            Docs.zip \
-            Docs.zip.sha{1,256}sum \
-            Docs.zip.sigstore \
+          files=(
+            elixir-otp-*.zip
+            elixir-otp-*.zip.sha{1,256}sum
+            elixir-otp-*.zip.sigstore
+            elixir-otp-*.exe
+            elixir-otp-*.exe.sha{1,256}sum
+            elixir-otp-*.exe.sigstore
+            Docs.zip
+            Docs.zip.sha{1,256}sum
+            Docs.zip.sigstore
             bom.*
+          )
+
+          gh release upload --repo "$GITHUB_REPOSITORY" --clobber "$tag" "${files[@]}"
+
+          # Branch releases only hold the latest build, so remove assets
+          # we no longer upload, such as builds for unsupported OTP versions
+          if [ "$GITHUB_REF_TYPE" == "branch" ]; then
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
+              while read -r name; do
+                if ! printf '%s\n' "${files[@]}" | grep -Fxq "$name"; then
+                  gh release delete-asset "$tag" "$name" --repo "$GITHUB_REPOSITORY" --yes
+                fi
+              done
+          fi
 
   upload-builds-hex-pm:
     name: Upload builds to hex.pm
