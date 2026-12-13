@@ -596,7 +596,7 @@ defmodule Kernel.ParallelCompiler do
        when map_size(spawned) == 0 and map_size(waiting) == 0 do
     # Print any spurious error that we may have found
     Enum.map(errors, fn {diagnostic, read_snippet} ->
-      :elixir_errors.print_diagnostic(diagnostic, read_snippet)
+      :elixir_errors.print_diagnostic(diagnostic, read_snippet, :standard_error)
     end)
 
     [] = files
@@ -900,7 +900,7 @@ defmodule Kernel.ParallelCompiler do
         spawn_workers(queue, spawned, waiting, files, result, warnings, errors, state)
 
       {:diagnostic, %{severity: :warning, file: file} = diagnostic, read_snippet} ->
-        :elixir_errors.print_diagnostic(diagnostic, read_snippet)
+        :elixir_errors.print_diagnostic(diagnostic, read_snippet, :standard_error)
         warnings = [%{diagnostic | file: file && Path.absname(file)} | warnings]
         wait_for_messages(queue, spawned, waiting, files, result, warnings, errors, state)
 
@@ -982,7 +982,7 @@ defmodule Kernel.ParallelCompiler do
       span: nil
     }
 
-    :elixir_errors.print_diagnostic(diagnostic, true)
+    :elixir_errors.print_diagnostic(diagnostic, true, :standard_error)
   end
 
   defp return_error(warnings, errors, state, fun) do
@@ -990,7 +990,7 @@ defmodule Kernel.ParallelCompiler do
 
     errors =
       Enum.map(errors, fn {%{file: file} = diagnostic, read_snippet} ->
-        :elixir_errors.print_diagnostic(diagnostic, read_snippet)
+        :elixir_errors.print_diagnostic(diagnostic, read_snippet, :standard_error)
         %{diagnostic | file: file && Path.absname(file)}
       end)
 

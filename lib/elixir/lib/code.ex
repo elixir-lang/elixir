@@ -692,6 +692,9 @@ defmodule Code do
     * `:log` - if the diagnostics should be logged as they happen.
       Defaults to `false`.
 
+    * `:device` (since v1.21.0) - the IO device diagnostics are logged
+      to when `:log` is `true`. Defaults to `:stderr`.
+
   > #### Rescuing errors {: .info}
   >
   > `with_diagnostics/2` does not automatically handle exceptions.
@@ -708,17 +711,24 @@ defmodule Code do
 
   """
   @doc since: "1.15.0"
-  @spec with_diagnostics([log: boolean()], (-> result)) ::
+  @spec with_diagnostics([log: boolean(), device: IO.device()], (-> result)) ::
           {result, [diagnostic(:warning | :error)]}
         when result: term()
   def with_diagnostics(opts \\ [], fun) do
     value = :erlang.get(:elixir_code_diagnostics)
-    log = Keyword.get(opts, :log, false)
+
+    log =
+      if Keyword.get(opts, :log, false) do
+        diagnostic_device(Keyword.get(opts, :device, :stderr))
+      else
+        false
+      end
+
     :erlang.put(:elixir_code_diagnostics, {[], log})
 
     try do
       result = fun.()
-      {diagnostics, _log?} = :erlang.get(:elixir_code_diagnostics)
+      {diagnostics, _log} = :erlang.get(:elixir_code_diagnostics)
       {result, Enum.reverse(diagnostics)}
     after
       if value == :undefined do
@@ -740,14 +750,23 @@ defmodule Code do
     * `:snippet` - whether to read the code snippet in the diagnostic location.
       As it may impact performance, it is not recommended to be used in runtime.
       Defaults to `true`.
+
+    * `:device` (since v1.21.0) - the IO device to print the diagnostic to.
+      Defaults to `:stderr`.
   """
   @doc since: "1.15.0"
-  @spec print_diagnostic(diagnostic(:warning | :error), snippet: boolean()) :: :ok
+  @spec print_diagnostic(diagnostic(:warning | :error), snippet: boolean(), device: IO.device()) ::
+          :ok
   def print_diagnostic(diagnostic, opts \\ []) do
     read_snippet? = Keyword.get(opts, :snippet, true)
-    :elixir_errors.print_diagnostic(diagnostic, read_snippet?)
+    device = diagnostic_device(Keyword.get(opts, :device, :stderr))
+    :elixir_errors.print_diagnostic(diagnostic, read_snippet?, device)
     :ok
   end
+
+  defp diagnostic_device(:stdio), do: :standard_io
+  defp diagnostic_device(:stderr), do: :standard_error
+  defp diagnostic_device(device), do: device
 
   @doc ~S"""
   Formats the given code `string`.

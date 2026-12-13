@@ -44,6 +44,27 @@ defmodule CodeTest do
              end) =~ "hello"
     end
 
+    test "logs warnings to the given device" do
+      {:ok, device} = StringIO.open("")
+
+      sample = """
+      defmodule CodeTest.LogDevice do
+        def fun, do: String.to_integer(:not_a_string)
+      end
+      """
+
+      assert {:warn, [_, _]} =
+               Code.with_diagnostics([log: true, device: device], fn ->
+                 IO.warn("hello")
+                 Code.eval_string(sample)
+                 :warn
+               end)
+
+      {:ok, {_, output}} = StringIO.close(device)
+      assert output =~ "hello"
+      assert output =~ "incompatible types given to String.to_integer/1"
+    end
+
     test "can be nested" do
       assert {:warn, [%{message: "hello"}]} =
                Code.with_diagnostics(fn ->

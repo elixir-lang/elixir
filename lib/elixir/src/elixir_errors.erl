@@ -13,7 +13,7 @@
 -export([format_snippet/6]).
 -export([erl_warn/3, file_warn/4]).
 -export([prefix/1]).
--export([print_diagnostics/1, print_diagnostic/2, emit_diagnostic/6]).
+-export([print_diagnostics/2, print_diagnostic/3, emit_diagnostic/6]).
 -export([print_warning/3]).
 -include("elixir.hrl").
 -type location() :: non_neg_integer() | {non_neg_integer(), non_neg_integer()}.
@@ -27,7 +27,7 @@ print_warning(Position, File, Message) ->
   io:put_chars(standard_error, [Output, $\n, $\n]).
 
 %% Used by Module.ParallelChecker.
-print_diagnostics([Diagnostic | Others]) ->
+print_diagnostics([Diagnostic | Others], Device) ->
   #{file := File, position := Position, message := Message} = Diagnostic,
   Snippet = read_snippet(File, Position),
   Formatted = format_snippet(warning, Position, File, Message, Snippet, Diagnostic),
@@ -38,9 +38,9 @@ print_diagnostics([Diagnostic | Others]) ->
     _ -> max(4, LineDigits + 2)
   end,
   Locations = [["\n", n_spaces(Padding), "└─ ", 'Elixir.Exception':format_stacktrace_entry(ES)] || #{stacktrace := [ES]} <- Others],
-  io:put_chars(standard_error, [Formatted, Locations, $\n, $\n]).
+  io:put_chars(Device, [Formatted, Locations, $\n, $\n]).
 
-print_diagnostic(#{severity := S, message := M, position := P, file := F} = Diagnostic, ReadSnippet) ->
+print_diagnostic(#{severity := S, message := M, position := P, file := F} = Diagnostic, ReadSnippet, Device) ->
   Snippet =
     case ReadSnippet of
       true -> read_snippet(F, P);
@@ -55,7 +55,7 @@ print_diagnostic(#{severity := S, message := M, position := P, file := F} = Diag
       false -> [["\n  ", 'Elixir.Exception':format_stacktrace_entry(E)] || E <- ?key(Diagnostic, stacktrace)]
     end,
 
-  io:put_chars(standard_error, [Output, MaybeStack, $\n, $\n]),
+  io:put_chars(Device, [Output, MaybeStack, $\n, $\n]),
   Diagnostic.
 
 emit_diagnostic(Severity, Position, File, Message, Stacktrace, Options) ->
@@ -82,15 +82,15 @@ emit_diagnostic(Severity, Position, File, Message, Stacktrace, Options) ->
   case get(elixir_code_diagnostics) of
     undefined ->
       case get(elixir_compiler_info) of
-        undefined -> print_diagnostic(Diagnostic, ReadSnippet);
+        undefined -> print_diagnostic(Diagnostic, ReadSnippet, standard_error);
         {CompilerPid, _} -> CompilerPid ! {diagnostic, Diagnostic, ReadSnippet}
       end;
 
-    {Tail, true} ->
-      put(elixir_code_diagnostics, {[print_diagnostic(Diagnostic, ReadSnippet) | Tail], true});
-
     {Tail, false} ->
-      put(elixir_code_diagnostics, {[Diagnostic | Tail], false})
+      put(elixir_code_diagnostics, {[Diagnostic | Tail], false});
+
+    {Tail, Device} ->
+      put(elixir_code_diagnostics, {[print_diagnostic(Diagnostic, ReadSnippet, Device) | Tail], Device})
   end,
 
   ok.

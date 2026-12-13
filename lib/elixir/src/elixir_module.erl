@@ -625,8 +625,8 @@ spawn_parallel_checker({_, nil}, _Module, _ModuleMap, _Signatures, _BeamLocation
 spawn_parallel_checker(CheckerInfo, Module, ModuleMap, Signatures, BeamLocation) ->
   Log =
     case erlang:get(elixir_code_diagnostics) of
-      {_, false} -> false;
-      _ -> true
+      {_, LogDevice} -> LogDevice;
+      undefined -> standard_error
     end,
   'Elixir.Module.ParallelChecker':spawn(CheckerInfo, Module, ModuleMap, Signatures, BeamLocation, Log).
 

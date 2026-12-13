@@ -103,7 +103,7 @@ defmodule IEx.Evaluator do
             end
 
           callback = fn ->
-            :elixir.emit_warnings(warnings1 ++ warnings2, file, opts)
+            with_diagnostics(fn -> :elixir.emit_warnings(warnings1 ++ warnings2, file, opts) end)
             forms
           end
 
@@ -305,7 +305,10 @@ defmodule IEx.Evaluator do
 
       # Evaluate the contents in the same environment server_loop will run in
       env = %{state.env | file: path, line: 1}
-      {_result, binding, env} = eval_expr_by_expr(quoted, state.binding, env)
+
+      {{_result, binding, env}, _diagnostics} =
+        with_diagnostics(fn -> eval_expr_by_expr(quoted, state.binding, env) end)
+
       %{state | binding: binding, env: %{env | file: "iex", line: 1}}
     catch
       kind, error ->
@@ -320,7 +323,7 @@ defmodule IEx.Evaluator do
   defp safe_eval_and_inspect(forms, counter, state) do
     put_history(state)
     put_whereami(state)
-    result = eval_and_inspect(forms, counter, state)
+    {result, _diagnostics} = with_diagnostics(fn -> eval_and_inspect(forms, counter, state) end)
     Process.delete(:iex_error)
     {:ok, result}
   catch
@@ -331,6 +334,13 @@ defmodule IEx.Evaluator do
   after
     Process.delete(:iex_history)
     Process.delete(:iex_whereami)
+  end
+
+  # Diagnostics go to the group leader, alongside results and errors,
+  # instead of the node's standard error, which may not be the user's
+  # terminal (for example, when connected via ssh or a remote shell).
+  defp with_diagnostics(fun) do
+    Code.with_diagnostics([log: true, device: :stdio], fun)
   end
 
   defp put_history(%{history: history}) do
