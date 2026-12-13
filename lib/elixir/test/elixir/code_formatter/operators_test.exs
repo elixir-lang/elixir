@@ -967,6 +967,12 @@ defmodule Code.Formatter.OperatorsTest do
       assert_same "&//2"
     end
 
+    test "//arity outside of captures" do
+      assert_format "//2", "(//2)"
+      assert_format "7>\n//?\\n", "7 > (//?\\n)"
+      assert_format "//2 + 1", "(//2) + 1"
+    end
+
     test "Module.remote/arity" do
       assert_format "&(Mod.foo/1)", "&Mod.foo/1"
       assert_format "&(Mod.++/1)", "&Mod.++/1"

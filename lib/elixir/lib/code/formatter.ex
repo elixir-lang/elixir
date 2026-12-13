@@ -785,6 +785,15 @@ defmodule Code.Formatter do
     binary_op_to_algebra(op, op_string, meta, left_arg, right_arg, context, state, nesting)
   end
 
+  # The division operator as a variable can only be written as //right,
+  # as in &//2, which is wrapped in parens as it may otherwise be read
+  # as part of the previous operator
+  defp binary_op_to_algebra(:/, _, _meta, {:/, _, ctx}, right_arg, context, state, _nesting)
+       when is_atom(ctx) do
+    {doc, state} = unary_op_to_algebra(:"//", right_arg, context, state)
+    {wrap_in_parens(doc), state}
+  end
+
   defp binary_op_to_algebra(op, op_string, meta, left_arg, right_arg, context, state, _nesting)
        when op in @right_new_line_before_binary_operators do
     op_info = augmented_binary_op(op)
