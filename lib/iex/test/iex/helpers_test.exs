@@ -1277,11 +1277,8 @@ defmodule IEx.HelpersTest do
   describe "import_file" do
     test "imports a file" do
       with_file("dot-iex", "variable = :hello\nimport IO", fn ->
-        assert capture_io(:stderr, fn -> capture_iex("variable") end) =~
-                 "undefined variable \"variable\""
-
-        assert capture_io(:stderr, fn -> capture_iex("puts \"hi\"") end) =~
-                 "undefined function puts/1"
+        assert capture_iex("variable") =~ "undefined variable \"variable\""
+        assert capture_iex("puts \"hi\"") =~ "undefined function puts/1"
 
         assert capture_iex("import_file \"dot-iex\"\nvariable\nputs \"hi\"") ==
                  "IO\n:hello\nhi\n:ok"
@@ -1293,11 +1290,8 @@ defmodule IEx.HelpersTest do
       dot_1 = "variable = :hello\nimport IO"
 
       with_file(["dot-iex", "dot-iex-1"], [dot, dot_1], fn ->
-        assert capture_io(:stderr, fn -> capture_iex("parent") end) =~
-                 "undefined variable \"parent\""
-
-        assert capture_io(:stderr, fn -> capture_iex("puts \"hi\"") end) =~
-                 "undefined function puts/1"
+        assert capture_iex("parent") =~ "undefined variable \"parent\""
+        assert capture_iex("puts \"hi\"") =~ "undefined function puts/1"
 
         assert capture_iex("import_file \"dot-iex\"\nvariable\nputs \"hi\"\nparent") ==
                  "IO\n:hello\nhi\n:ok\ntrue"
@@ -1319,9 +1313,9 @@ defmodule IEx.HelpersTest do
       dot_2 = "import_file \"dot-iex-1\""
 
       with_file(["dot-iex-1", "dot-iex-2"], [dot_1, dot_2], fn ->
-        assert capture_io(:stderr, fn ->
-                 assert capture_iex(":ok", [], dot_iex: "dot-iex-1") == ":ok"
-               end) =~ "dot-iex-2 was already imported, skipping circular file imports"
+        output = capture_iex(":ok", [], dot_iex: "dot-iex-1")
+        assert output =~ "dot-iex-2 was already imported, skipping circular file imports"
+        assert output =~ ~r/\n:ok$/
       end)
     end
   end
@@ -1345,8 +1339,7 @@ defmodule IEx.HelpersTest do
   describe "iex> |> (and other binary operators)" do
     test "passes previous result to the pipe" do
       Enum.each([:~>>, :<<~, :~>, :<~, :<~>], fn op ->
-        assert capture_io(:stderr, fn -> capture_iex("42\n  #{op} IO.puts()") end) =~
-                 "undefined function #{op}/2"
+        assert capture_iex("42\n  #{op} IO.puts()") =~ "undefined function #{op}/2"
       end)
 
       assert capture_iex("+42") =~ "42"

@@ -1385,6 +1385,20 @@ defmodule Kernel.DiagnosticsTest do
   end
 
   describe "Code.print_diagnostic" do
+    test "prints to the given device" do
+      diagnostic = %{
+        file: nil,
+        severity: :warning,
+        message: "Diagnostic device test",
+        stacktrace: [],
+        position: 0
+      }
+
+      assert ExUnit.CaptureIO.capture_io(fn ->
+               Code.print_diagnostic(diagnostic, device: :stdio)
+             end) == "warning: Diagnostic device test\n\n"
+    end
+
     @tag :tmp_dir
     test "handles diagnostic with span", %{tmp_dir: tmp_dir} do
       path = make_relative_tmp(tmp_dir, "diagnostic_length.ex")

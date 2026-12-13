@@ -65,21 +65,21 @@ defmodule Module.ParallelChecker do
   @doc """
   Spawns a process that runs the parallel checker.
   """
-  def spawn({pid, {checker, table}}, module, module_map, signatures, beam_location, log?) do
+  def spawn({pid, {checker, table}}, module, module_map, signatures, beam_location, log) do
     # Protocols may have been consolidated. So if we know their beam location,
     # we discard their module map on purpose and start from file.
     if beam_location != [] and Keyword.has_key?(module_map.attributes, :__protocol__) do
-      spawn_and_register_cache(pid, checker, table, module, List.to_string(beam_location), log?)
+      spawn_and_register_cache(pid, checker, table, module, List.to_string(beam_location), log)
     else
       {mode, module_tuple} = cache_from_module_map(table, module_map, signatures)
       ref = make_ref()
-      spawned = spawn_checker(ref, pid, checker, table, module, module_tuple, log?)
+      spawned = spawn_checker(ref, pid, checker, table, module, module_tuple, log)
       register_cache_and_checker(checker, mode, module, spawned, ref)
       :ok
     end
   end
 
-  defp spawn_checker(ref, pid, checker, table, module, module_tuple, log?) do
+  defp spawn_checker(ref, pid, checker, table, module, module_tuple, log) do
     spawn(fn ->
       mon_ref = Process.monitor(pid)
       checker_ref = Process.monitor(checker)
@@ -89,7 +89,7 @@ defmodule Module.ParallelChecker do
           # Set the compiler info so we can collect warnings
           Process.link(pid)
           :erlang.put(:elixir_compiler_info, {pid, self()})
-          {warnings, errors} = check_module(module_tuple, {checker, table}, log?, profile)
+          {warnings, errors} = check_module(module_tuple, {checker, table}, log, profile)
           send(pid, {__MODULE__, module, warnings, errors})
           send(checker, {__MODULE__, :checked, ref})
 
@@ -102,7 +102,7 @@ defmodule Module.ParallelChecker do
     end)
   end
 
-  defp spawn_and_register_cache(pid, checker, table, module, info, log?) do
+  defp spawn_and_register_cache(pid, checker, table, module, info, log) do
     ref = make_ref()
 
     spawned =
@@ -127,7 +127,7 @@ defmodule Module.ParallelChecker do
                  {@elixir_checker_version, contents} <- :erlang.binary_to_term(exck) do
               mode = cache_chunk(table, module, contents)
               module_tuple = module_map_to_module_tuple(module_map)
-              spawned = spawn_checker(ref, pid, checker, table, module, module_tuple, log?)
+              spawned = spawn_checker(ref, pid, checker, table, module, module_tuple, log)
               :ets.insert(table, {module, mode})
               send(checker, {__MODULE__, :cached, module, spawned, ref})
             else
@@ -196,32 +196,38 @@ defmodule Module.ParallelChecker do
   """
   @spec verify(cache(), [{module(), Path.t()}]) :: {[warning()], [error()]}
   def verify({checker, table}, runtime_files) do
-    value = :erlang.get(:elixir_code_diagnostics)
-    log? = not match?({_, false}, value)
+    log =
+      case :erlang.get(:elixir_code_diagnostics) do
+        :undefined -> :standard_error
+        {_, log} -> log
+      end
 
     for {module, file} <- runtime_files do
-      spawn_and_register_cache(self(), checker, table, module, file, log?)
+      spawn_and_register_cache(self(), checker, table, module, file, log)
     end
 
     count = :gen_server.call(checker, :start, :infinity)
-    {warnings, errors} = collect_results(count, [], [])
+    {warnings, errors} = collect_results(count, [], [], log || :standard_error)
 
     case :erlang.get(:elixir_code_diagnostics) do
-      :undefined -> :ok
-      {tail, log?} -> :erlang.put(:elixir_code_diagnostics, {errors ++ warnings ++ tail, log?})
+      :undefined ->
+        :ok
+
+      {tail, tail_log} ->
+        :erlang.put(:elixir_code_diagnostics, {errors ++ warnings ++ tail, tail_log})
     end
 
     {warnings, errors}
   end
 
-  defp collect_results(0, warnings, errors) do
+  defp collect_results(0, warnings, errors, _device) do
     {warnings, errors}
   end
 
-  defp collect_results(count, warnings, errors) do
+  defp collect_results(count, warnings, errors, device) do
     receive do
       {:diagnostic, %{file: file, source: source} = diagnostic, read_snippet} ->
-        :elixir_errors.print_diagnostic(diagnostic, read_snippet)
+        :elixir_errors.print_diagnostic(diagnostic, read_snippet, device)
 
         diagnostic = %{
           diagnostic
@@ -230,13 +236,13 @@ defmodule Module.ParallelChecker do
         }
 
         if Map.get(diagnostic, :severity, :warning) == :error do
-          collect_results(count, warnings, [diagnostic | errors])
+          collect_results(count, warnings, [diagnostic | errors], device)
         else
-          collect_results(count, [diagnostic | warnings], errors)
+          collect_results(count, [diagnostic | warnings], errors, device)
         end
 
       {__MODULE__, _module, new_warnings, new_errors} ->
-        collect_results(count - 1, new_warnings ++ warnings, new_errors ++ errors)
+        collect_results(count - 1, new_warnings ++ warnings, new_errors ++ errors, device)
     end
   end
 
@@ -276,7 +282,7 @@ defmodule Module.ParallelChecker do
 
   ## Module checking
 
-  defp check_module(module_tuple, cache, log?, profile) do
+  defp check_module(module_tuple, cache, log, profile) do
     {module, file, line, definitions, no_warn_undefined, behaviours, impls, attrs, after_verify} =
       module_tuple
 
@@ -299,7 +305,7 @@ defmodule Module.ParallelChecker do
       type_warnings
       |> Kernel.++(behaviour_warnings)
       |> group_diagnostics()
-      |> emit_diagnostics(file, log?)
+      |> emit_diagnostics(file, log)
       |> Enum.split_with(&(&1.severity == :warning))
 
     Enum.each(after_verify, fn {verify_mod, verify_fun} ->
@@ -390,20 +396,20 @@ defmodule Module.ParallelChecker do
     Enum.sort(ungrouped ++ grouped)
   end
 
-  defp emit_diagnostics(warnings, file, log?) do
+  defp emit_diagnostics(warnings, file, log) do
     Enum.flat_map(warnings, fn {locations, diagnostic} ->
       diagnostics = Enum.map(locations, &to_diagnostic(diagnostic, file, &1))
-      log? and print_diagnostics(diagnostics)
+      log && print_diagnostics(diagnostics, log)
       diagnostics
     end)
   end
 
-  defp print_diagnostics([diagnostic]) do
-    :elixir_errors.print_diagnostic(diagnostic, true)
+  defp print_diagnostics([diagnostic], device) do
+    :elixir_errors.print_diagnostic(diagnostic, true, device)
   end
 
-  defp print_diagnostics(diagnostics) do
-    :elixir_errors.print_diagnostics(diagnostics)
+  defp print_diagnostics(diagnostics, device) do
+    :elixir_errors.print_diagnostics(diagnostics, device)
   end
 
   defp to_diagnostic(diagnostic, source, {file, position, mfa}) when is_list(position) do

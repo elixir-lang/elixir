@@ -179,12 +179,14 @@ defmodule IEx.InteractionTest do
     refute result =~ ~r/erl_eval/s
   end
 
+  test "tokenizer warnings" do
+    assert capture_iex("'charlist'") =~ "single-quoted strings"
+  end
+
   test "exception while invoking conflicting helpers" do
     import File, only: [open: 1], warn: false
 
-    assert capture_io(:stderr, fn ->
-             capture_iex("open('README.md')", [], env: __ENV__)
-           end) =~
+    assert capture_iex("open('README.md')", [], env: __ENV__) =~
              ~r"conflicting open/1 import from modules File and IEx.Helpers"
   end
 
@@ -269,8 +271,7 @@ defmodule IEx.InteractionTest do
 
   describe ".iex" do
     test "no .iex" do
-      assert capture_io(:stderr, fn -> capture_iex("my_variable") end) =~
-               "undefined variable \"my_variable\""
+      assert capture_iex("my_variable") =~ "undefined variable \"my_variable\""
     end
 
     @tag :tmp_dir
