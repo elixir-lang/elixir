@@ -43,7 +43,7 @@ defmodule Mix.Compilers.Test do
     stale = Keyword.get(opts, :stale, false)
     max_requires = opts[:max_requires]
 
-    {test_files, stale_manifest_pid, parallel_require_callbacks} =
+    {test_files, stale_manifest, parallel_require_callbacks} =
       if stale and not dry_run do
         set_up_stale(matched_test_files, test_paths, opts)
       else
@@ -101,7 +101,7 @@ defmodule Mix.Compilers.Test do
           %{failures: failures} = results = ExUnit.await_run(task)
 
           if failures == 0 do
-            agent_write_manifest(stale_manifest_pid)
+            agent_write_manifest(stale_manifest)
           end
 
           {:ok, Map.put(results, :warnings?, warnings?)}
@@ -112,12 +112,15 @@ defmodule Mix.Compilers.Test do
             Task.shutdown(task)
             :erlang.raise(kind, reason, __STACKTRACE__)
         after
-          agent_stop(stale_manifest_pid)
+          agent_stop(stale_manifest)
         end
     end
   end
 
   defp set_up_stale(matched_test_files, test_paths, opts) do
+    # We fetch the time from before we read files so any future change
+    # to files, including the ones while tests run, is picked up later
+    timestamp = System.os_time(:second)
     manifest = manifest()
     modified = Mix.Utils.last_modified(manifest)
     {test_sources, test_modules} = read_manifest()
@@ -162,7 +165,7 @@ defmodule Mix.Compilers.Test do
       |> MapSet.to_list()
 
     if test_files_to_run == [] do
-      write_manifest(sources, modules)
+      write_manifest(sources, modules, timestamp)
       {[], nil, nil}
     else
       {:ok, pid} = Agent.start_link(fn -> {sources, modules} end)
@@ -173,22 +176,22 @@ defmodule Mix.Compilers.Test do
         each_file: &each_file(pid, cwd, &1, &2)
       ]
 
-      {test_files_to_run, pid, parallel_require_callbacks}
+      {test_files_to_run, {pid, timestamp}, parallel_require_callbacks}
     end
   end
 
   defp agent_write_manifest(nil), do: :noop
 
-  defp agent_write_manifest(pid) do
+  defp agent_write_manifest({pid, timestamp}) do
     Agent.cast(pid, fn {sources, modules} = state ->
-      write_manifest(sources, modules)
+      write_manifest(sources, modules, timestamp)
       state
     end)
   end
 
   defp agent_stop(nil), do: :noop
 
-  defp agent_stop(pid) do
+  defp agent_stop({pid, _timestamp}) do
     Agent.stop(pid, :normal, :infinity)
   end
 
@@ -221,12 +224,12 @@ defmodule Mix.Compilers.Test do
     end
   end
 
-  defp write_manifest(test_sources, _modules) when test_sources == %{} do
+  defp write_manifest(test_sources, _modules, _timestamp) when test_sources == %{} do
     File.rm(manifest())
     :ok
   end
 
-  defp write_manifest(test_sources = %{}, modules) do
+  defp write_manifest(test_sources = %{}, modules, timestamp) do
     manifest = manifest()
     File.mkdir_p!(Path.dirname(manifest))
 
@@ -234,6 +237,7 @@ defmodule Mix.Compilers.Test do
       :erlang.term_to_binary([@manifest_vsn, modules | test_sources], [:compressed])
 
     File.write!(manifest, manifest_data)
+    File.touch!(manifest, timestamp)
   end
 
   ## Test changed dependency resolution
