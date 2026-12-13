@@ -217,9 +217,23 @@ defmodule Mix.Tasks.TestTest do
         assert_stale_run_output("Result: 2 passed")
 
         set_all_mtimes()
-        File.touch!("test/a_test_stale.exs")
+
+        # The test of A changes the test of B while it runs
+        File.write!("test/a_test_stale.exs", """
+        defmodule ATest do
+          use ExUnit.Case
+
+          test "f" do
+            Process.sleep(1000)
+            File.touch!("test/b_test_stale.exs")
+            assert A.f() == :ok
+          end
+        end
+        """)
 
         assert_stale_run_output("Result: 1 passed")
+        assert_stale_run_output("Result: 1 passed")
+        assert_stale_run_output("No stale tests")
       end)
     end
 
