@@ -2246,10 +2246,18 @@ defmodule Code.Formatter do
     {leading, meta} = pop_comment_metadata(meta, :leading_comments, pop_leading?)
     {trailing, meta} = pop_comment_metadata(meta, :trailing_comments, pop_trailing?)
 
-    {leading, args} =
-      if pop_leading? and leading == [] and binary_operator?(quoted),
-        do: pop_left_operand_comments(args),
-        else: {leading, args}
+    {leading, form, args} =
+      cond do
+        not pop_leading? or leading != [] ->
+          {leading, form, args}
+
+        binary_operator?(quoted) ->
+          {leading, args} = pop_left_operand_comments(args)
+          {leading, form, args}
+
+        true ->
+          pop_call_target_comments(form, args)
+      end
 
     {leading, trailing, {form, meta, args}}
   end
@@ -2287,6 +2295,21 @@ defmodule Code.Formatter do
   end
 
   defp pop_left_operand_comments(args), do: {[], args}
+
+  # The target of an access, remote call, or anonymous function call
+  # is written first, so its leading comments are written before the
+  # whole call.
+  defp pop_call_target_comments({:., _, [Access, :get]} = form, [target, arg]) do
+    {leading, _trailing, target} = pop_comments(target, true, false)
+    {leading, form, [target, arg]}
+  end
+
+  defp pop_call_target_comments({:., dot_meta, [target | rest]}, args) do
+    {leading, _trailing, target} = pop_comments(target, true, false)
+    {leading, {:., dot_meta, [target | rest]}, args}
+  end
+
+  defp pop_call_target_comments(form, args), do: {[], form, args}
 
   defp pop_comment_metadata(meta, key, true), do: Keyword.pop(meta, key, [])
   defp pop_comment_metadata(meta, _key, false), do: {[], meta}
@@ -2577,12 +2600,10 @@ defmodule Code.Formatter do
 
   defp leading_comments?(_), do: false
 
-  defp operand_leading_comments?({_, meta, args} = quoted) when is_list(meta) do
-    Keyword.has_key?(meta, :leading_comments) or
-      (binary_operator?(quoted) and operand_leading_comments?(hd(args)))
+  defp operand_leading_comments?(quoted) do
+    {leading, _trailing, _quoted} = pop_comments(quoted, true, false)
+    leading != []
   end
-
-  defp operand_leading_comments?(_), do: false
 
   defp force_args?(args) do
     match?([_ | _], args) and force_args?(args, %{})
