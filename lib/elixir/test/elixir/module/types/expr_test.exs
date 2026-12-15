@@ -2978,6 +2978,42 @@ defmodule Module.Types.ExprTest do
 
       assert type == atom([:foo, :bar])
     end
+
+    test "binds variables in the case expression when refining clauses" do
+      # The case is refined with a single clause
+      assert typecheck!(
+               [x, z],
+               (
+                 result =
+                   if z do
+                     a = case(y = x, do: (_ -> :ok))
+                     {a, y}
+                   end
+
+                 case result do
+                   {_, _} -> x
+                   nil -> nil
+                 end
+               )
+             ) == opt_union(dynamic(), atom([nil]))
+
+      # The case is refined with multiple clauses
+      assert typecheck!(
+               [x, z],
+               (
+                 result =
+                   if z do
+                     a = !(y = x)
+                     {a, y}
+                   end
+
+                 case result do
+                   {_, _} -> x
+                   nil -> nil
+                 end
+               )
+             ) == opt_union(dynamic(), atom([nil]))
+    end
   end
 
   describe "conditionals" do
