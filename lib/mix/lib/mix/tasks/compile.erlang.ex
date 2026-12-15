@@ -211,25 +211,29 @@ defmodule Mix.Tasks.Compile.Erlang do
       :digraph.add_edge(graph, module, dep)
     end
 
-    if vertices = :digraph_utils.topsort(graph) do
-      sorted =
-        Enum.reduce(vertices, [], fn module, acc ->
-          {_, {file, status}} = :digraph.vertex(graph, module)
-          [{status, file, Path.join(compile_path, "#{module}.beam")} | acc]
-        end)
+    try do
+      if vertices = :digraph_utils.topsort(graph) do
+        sorted =
+          Enum.reduce(vertices, [], fn module, acc ->
+            {_, {file, status}} = :digraph.vertex(graph, module)
+            [{status, file, Path.join(compile_path, "#{module}.beam")} | acc]
+          end)
 
-      parallel =
-        for %{file: file, module: module} <- erls,
-            :digraph.in_neighbours(graph, module) == [],
-            do: file
+        parallel =
+          for %{file: file, module: module} <- erls,
+              :digraph.in_neighbours(graph, module) == [],
+              do: file
 
-      {sorted, parallel}
-    else
-      Mix.raise(
-        "Could not compile Erlang. " <>
-          "The following modules form a cycle: " <>
-          Enum.join(Mix.Utils.find_cycle!(graph), ", ")
-      )
+        {sorted, parallel}
+      else
+        Mix.raise(
+          "Could not compile Erlang. " <>
+            "The following modules form a cycle: " <>
+            Enum.join(Mix.Utils.find_cycle!(graph), ", ")
+        )
+      end
+    after
+      :digraph.delete(graph)
     end
   end
 
