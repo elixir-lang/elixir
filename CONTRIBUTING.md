@@ -81,7 +81,7 @@ and must include tests and other relevant proof of work:
     fix addresses the underlying issue and helps prevent regressions in the future.
 
   * **New Features or Major Changes:** If you are adding a new feature or making
-    major changes to existing functionality, please add assocaited tests. Aim to
+    major changes to existing functionality, please add associated tests. Aim to
     have the best code coverage possible.
 
   * **Performance improvements:** For performance improvements, please include the
@@ -178,7 +178,7 @@ affecting **all external contributors**:
         submit that work with modifications, whether created in whole
         or in part by me, under the same open source license (unless
         I am permitted to submit under a different license), as 
-        Indicated in the file; or
+        indicated in the file; or
 
     (c) The contribution was provided directly to me by some other
         person who certified (a), (b) or (c) and I have not modified

@@ -85,7 +85,7 @@ Internally, Elixir represents the type `list(a)` as the union two distinct types
 
 #### Improper lists
 
-While most developers will simply use `list(a)`, the type system can express all different representations of lists in Elixirby passing a second argument to `non_empty_list`, which represents the type of the tail.
+While most developers will simply use `list(a)`, the type system can express all different representations of lists in Elixir by passing a second argument to `non_empty_list`, which represents the type of the tail.
 
 A proper list is one where the tail is the empty list itself. The type `non_empty_list(integer())` is equivalent to `non_empty_list(integer(), empty_list())`.
 
