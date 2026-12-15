@@ -422,7 +422,7 @@ defmodule Module.Types.Expr do
   def of_expr({:case, meta, [case_expr, [do: _clauses]]}, expected, _expr, stack, context)
       when stack.reverse_arrow in [:except_none, :include_none] do
     version = Keyword.fetch!(meta, :version)
-    {clauses, branch} = Map.fetch!(context.reverse_arrows, version)
+    {clauses, branch, bindings} = Map.fetch!(context.reverse_arrows, version)
     original = context
 
     {skipped, filtered} =
@@ -438,7 +438,7 @@ defmodule Module.Types.Expr do
       case filtered do
         # Nothing skipped and a single clause, there is nothing to refine
         [_] when skipped == 0 ->
-          context
+          of_case_bindings(bindings, context)
 
         [{arg_type, _body_type, clause}] ->
           leaf = {:case, arg_type, case_expr, clause, expected}
@@ -448,11 +448,11 @@ defmodule Module.Types.Expr do
         _ ->
           case of_case_branches(branch, clauses, expected, stack, context) do
             {:ok, context} ->
-              reset_warnings(context, original)
+              of_case_bindings(bindings, reset_warnings(context, original))
 
             # Nothing skipped, there is nothing to refine
             :error when skipped == 0 ->
-              context
+              of_case_bindings(bindings, context)
 
             :error ->
               case_expected = Enum.reduce(filtered, none(), &opt_union(elem(&1, 0), &2))
@@ -564,7 +564,15 @@ defmodule Module.Types.Expr do
             end
         end
 
-      {body_acc, {clauses_acc, branch}, context}
+      # The variables bound by the case expression are available after the case
+      bindings =
+        if map_size(case_vars) == map_size(pre_vars) do
+          %{}
+        else
+          Map.reject(context.vars, fn {version, _} -> is_map_key(pre_vars, version) end)
+        end
+
+      {body_acc, {clauses_acc, branch, bindings}, context}
     end)
     |> dynamic_unless_static(stack)
   end
@@ -1176,6 +1184,13 @@ defmodule Module.Types.Expr do
 
   defp of_case_branches(_branch, _clauses, _expected, _stack, _context), do: :error
 
+  # The variables bound by the case expression are available after the case,
+  # so we restore them whenever the case expression is not refined
+  defp of_case_bindings(bindings, context) when bindings == %{}, do: context
+
+  defp of_case_bindings(bindings, %{vars: vars} = context),
+    do: %{context | vars: Map.merge(bindings, vars)}
+
   defp of_case_leaf(
          {:clause, head_type, case_expr, {:->, meta, [head, body]}, expected},
          stack,
@@ -1205,7 +1220,7 @@ defmodule Module.Types.Expr do
   # expected type, we compute the leaves of its clauses.
   defp ref_leaves({:case, version, expr}, expected, context, acc) do
     case Map.fetch!(context.reverse_arrows, version) do
-      {clauses, branch} when branch != nil ->
+      {clauses, branch, _bindings} when branch != nil ->
         case case_leaves(branch, clauses, expected, context, acc) do
           {count, leaves} when count > 1 -> leaves
           {_count, _leaves} -> [{expr, expected} | acc]
