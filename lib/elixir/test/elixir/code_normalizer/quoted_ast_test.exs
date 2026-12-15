@@ -796,6 +796,34 @@ defmodule Code.Normalizer.QuotedASTTest do
       assert quoted_to_string(list.({:+, [], [1, 2]}), comments: comments) ==
                "[\n  1 + 2\n  # comment\n]"
     end
+
+    test "comments before the target of calls written after the call line" do
+      comments = [
+        %{line: 3, column: 1, previous_eol_count: 1, next_eol_count: 1, text: "# comment"}
+      ]
+
+      left = {:a, [line: 1], nil}
+      target = {:target, [line: 5], nil}
+      remote = {{:., [line: 2], [target, :fun]}, [closing: [line: 2], line: 2], []}
+      anonymous = {{:., [line: 2], [target]}, [closing: [line: 2], line: 2], []}
+      access = {{:., [line: 2], [Access, :get]}, [closing: [line: 2], line: 2], [target, :key]}
+      nested = {{:., [line: 2], [remote, :other]}, [closing: [line: 2], line: 2], []}
+
+      assert quoted_to_string({:=, [line: 2], [left, remote]}, comments: comments) ==
+               "a =\n  # comment\n  target.fun()"
+
+      assert quoted_to_string({:=, [line: 2], [left, anonymous]}, comments: comments) ==
+               "a =\n  # comment\n  target.()"
+
+      assert quoted_to_string({:=, [line: 2], [left, access]}, comments: comments) ==
+               "a =\n  # comment\n  target[:key]"
+
+      assert quoted_to_string({:=, [line: 2], [left, nested]}, comments: comments) ==
+               "a =\n  # comment\n  target.fun().other()"
+
+      assert quoted_to_string({:|>, [line: 2], [left, remote]}, comments: comments) ==
+               "a\n# comment\n|> target.fun()"
+    end
   end
 
   describe "quoted_to_algebra/2 escapes" do
