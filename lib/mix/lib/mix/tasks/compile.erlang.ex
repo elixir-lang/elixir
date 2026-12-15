@@ -58,11 +58,16 @@ defmodule Mix.Tasks.Compile.Erlang do
       source_paths = project[:erlc_paths]
       Mix.Compilers.Erlang.assert_valid_erlc_paths(source_paths)
       files = Mix.Utils.extract_files(source_paths, [:erl])
-      do_run(files, opts, project, source_paths)
+
+      # If there are no files but a manifest exists, we still need
+      # to run so artifacts from previously compiled files are removed
+      if files == [] and not File.regular?(manifest()) do
+        {:noop, []}
+      else
+        do_run(files, opts, project, source_paths)
+      end
     end)
   end
-
-  defp do_run([], _, _, _), do: {:noop, []}
 
   defp do_run(files, opts, project, source_paths) do
     include_path = Erlang.to_erl_file(project[:erlc_include_path])

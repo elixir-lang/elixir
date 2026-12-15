@@ -62,6 +62,14 @@ defmodule Mix.Tasks.Compile.ErlangTest do
       File.rm!("src/b.erl")
       assert Mix.Tasks.Compile.Erlang.run([]) == {:ok, []}
       refute File.regular?("_build/dev/lib/sample/ebin/b.beam")
+
+      # Removing all files also removes their artifacts
+      File.rm!("src/c.erl")
+      File.rm!("src/z.erl")
+      assert Mix.Tasks.Compile.Erlang.run([]) == {:ok, []}
+      refute File.regular?("_build/dev/lib/sample/ebin/c.beam")
+      refute File.regular?("_build/dev/lib/sample/ebin/z.beam")
+      assert Mix.Tasks.Compile.Erlang.run([]) == {:noop, []}
     end)
   end
 
