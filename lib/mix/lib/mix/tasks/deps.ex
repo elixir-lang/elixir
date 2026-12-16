@@ -161,6 +161,11 @@ defmodule Mix.Tasks.Deps do
     * `:in_umbrella` - when `true`, sets a path dependency pointing to
       `"../#{app}"`, sharing the same environment as the current application
 
+  We advise using only Mix projects as path dependencies, since Mix can
+  automatically detect when path dependencies change and recompile your
+  project accordingly. This tracking is not possible when using Rebar3
+  or Gleam projects as path dependencies.
+
   ### Hex options (`:hex`)
 
     * `:hex` - the name of the package, which defaults to the application name
