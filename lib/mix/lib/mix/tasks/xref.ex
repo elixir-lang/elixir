@@ -1030,12 +1030,11 @@ defmodule Mix.Tasks.Xref do
     module_sources_list =
       for manifest_path <- manifests(opts),
           {manifest_modules, manifest_sources} = read_manifest(manifest_path),
-          {module, module(sources: sources)} <- manifest_modules,
-          source_path <- sources,
+          {module, source_path} <- manifest_source_paths(manifest_modules, manifest_sources),
           source_entry = manifest_sources[source_path],
           do: {module, {source_path, source_entry}}
 
-    module_sources = Map.new(module_sources_list)
+    module_sources = module_sources_list |> Map.new() |> Map.delete(nil)
 
     Map.new(module_sources_list, fn {current, {file, source_entry}} ->
       source(
@@ -1061,6 +1060,20 @@ defmodule Mix.Tasks.Xref do
 
       {file, references}
     end)
+  end
+
+  defp manifest_source_paths(manifest_modules, manifest_sources) do
+    module_paths =
+      for {module, module(sources: sources)} <- manifest_modules,
+          source <- sources,
+          do: {module, source}
+
+    # Files without modules are returned with a nil module
+    moduleless_paths =
+      for {source, source(modules: [])} <- manifest_sources,
+          do: {nil, source}
+
+    module_paths ++ moduleless_paths
   end
 
   defp modules_to_nodes(_, label, _, _, _, filter) when filter != :all and label != filter do
