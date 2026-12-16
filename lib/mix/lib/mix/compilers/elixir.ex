@@ -596,7 +596,8 @@ defmodule Mix.Compilers.Elixir do
     {modules, exports, changed, sources_stats, moduleless}
   end
 
-  defp stale_external?({external, {mtime, size}, digest}, sources_stats) do
+  @doc false
+  def stale_external?({external, {mtime, size}, digest}, sources_stats) do
     case sources_stats do
       %{^external => {0, -1}} ->
         digest != nil
@@ -1778,7 +1779,7 @@ defmodule Mix.Compilers.Elixir do
     } = state
 
     file = Path.relative_to(file, cwd)
-    external = process_external_resources(external, cwd)
+    external = snapshot_external_resources(external, cwd)
     old_export = Map.get(exports, module)
 
     stale_exports =
@@ -1846,7 +1847,8 @@ defmodule Mix.Compilers.Elixir do
     end
   end
 
-  defp process_external_resources(external, cwd) do
+  @doc false
+  def snapshot_external_resources(external, cwd) do
     for file <- external do
       digest =
         case File.read(file) do

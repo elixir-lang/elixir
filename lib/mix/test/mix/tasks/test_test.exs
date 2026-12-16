@@ -248,6 +248,39 @@ defmodule Mix.Tasks.TestTest do
       end)
     end
 
+    test "runs tests that have changed or removed external resources" do
+      in_fixture("test_stale", fn ->
+        File.write!("data.txt", "one")
+
+        File.write!("test/c_test_stale.exs", """
+        defmodule CTest do
+          use ExUnit.Case
+          @external_resource "data.txt"
+          @data File.read("data.txt")
+
+          test "data" do
+            assert @data == {:ok, "one"}
+          end
+        end
+        """)
+
+        assert_stale_run_output("Result: 3 passed")
+
+        # Changed with an older modification time
+        File.write!("data.txt", "two")
+        File.touch!("data.txt", {{2010, 1, 1}, {0, 0, 0}})
+        assert_stale_run_output("Failed: 1 test")
+
+        # Restored to the contents of the last successful run
+        File.write!("data.txt", "one")
+        assert_stale_run_output("No stale tests")
+
+        # Removed
+        File.rm!("data.txt")
+        assert_stale_run_output("Failed: 1 test")
+      end)
+    end
+
     test "runs all tests no matter what with --force" do
       in_fixture("test_stale", fn ->
         assert_stale_run_output("Result: 2 passed")

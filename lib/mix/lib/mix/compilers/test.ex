@@ -17,7 +17,7 @@ defmodule Mix.Compilers.Test do
   # Necessary to avoid warnings during bootstrap
   @compile {:no_warn_undefined, ExUnit}
   @stale_manifest "compile.test_stale"
-  @manifest_vsn 4
+  @manifest_vsn 5
 
   @doc """
   Requires and runs test files.
@@ -137,7 +137,7 @@ defmodule Mix.Compilers.Test do
         # Let's just require everything
         matched_test_files
       else
-        sources_mtimes = mtimes(test_sources)
+        externals_stats = externals_stats(test_sources)
 
         # Otherwise let's start with the new sources
         # Plus the sources that have changed in disk
@@ -148,8 +148,8 @@ defmodule Mix.Compilers.Test do
         ) ++
           for(
             {source, source(external: external)} <- test_sources,
-            times = Enum.map([source | external], &Map.fetch!(sources_mtimes, &1)),
-            Mix.Utils.stale?(times, [modified]),
+            Mix.Utils.stale?([source], [modified]) or
+              Enum.any?(external, &CE.stale_external?(&1, externals_stats)),
             do: source
           )
       end
@@ -197,10 +197,10 @@ defmodule Mix.Compilers.Test do
 
   ## Setup helpers
 
-  defp mtimes(sources) do
-    Enum.reduce(sources, %{}, fn {source, source(external: external)}, map ->
-      Enum.reduce([source | external], map, fn file, map ->
-        Map.put_new_lazy(map, file, fn -> Mix.Utils.last_modified(file) end)
+  defp externals_stats(sources) do
+    Enum.reduce(sources, %{}, fn {_source, source(external: external)}, map ->
+      Enum.reduce(external, map, fn {file, _, _}, map ->
+        Map.put_new_lazy(map, file, fn -> Mix.Utils.last_modified_and_size(file) end)
       end)
     end)
   end
@@ -347,7 +347,8 @@ defmodule Mix.Compilers.Test do
   ## ParallelRequire callback
 
   defp each_module(pid, cwd, file, module, _binary) do
-    external = get_external_resources(module, cwd)
+    external =
+      CE.snapshot_external_resources(Module.get_attribute(module, :external_resource), cwd)
 
     if external != [] do
       Agent.update(pid, fn {sources, modules} ->
@@ -376,10 +377,6 @@ defmodule Mix.Compilers.Test do
 
       {Map.put(sources, file, source), modules}
     end)
-  end
-
-  defp get_external_resources(module, cwd) do
-    for file <- Module.get_attribute(module, :external_resource), do: Path.relative_to(file, cwd)
   end
 
   defp shuffle(_seed = 0, _rand_algorithm, list) do
