@@ -46,7 +46,7 @@ defmodule Mix.Tasks.Deps.Loadpaths do
     # use a lock around compilation and sterning the listeners, however
     # the added benefit of the current approach is that we consistently
     # receive events for all dependency compilations. Also, if we ever
-    # decide to start the listeners later (e.g. after loadspaths), the
+    # decide to start the listeners later (e.g. after loadpaths), the
     # accumulation approach still works.
     Mix.PubSub.start()
 
@@ -172,7 +172,7 @@ defmodule Mix.Tasks.Deps.Loadpaths do
   # Children from the umbrella are compiled sequentially by the umbrella project itself.
   # We could start compiling them as dependencies, and therefore in parallel, but because
   # `mix compile` in an umbrella is expected to return the diagnostics of all children,
-  # we would need a pass after compilation to compite diagnostics.
+  # we would need a pass after compilation to compute diagnostics.
   defp from_umbrella?(dep) do
     dep.opts[:from_umbrella]
   end

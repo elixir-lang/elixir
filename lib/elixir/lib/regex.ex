@@ -1041,7 +1041,7 @@ defmodule Regex do
 
   # Helpers
 
-  # translate options to modifiers as required for emedding
+  # translate options to modifiers as required for embedding
   defp embeddable_modifiers(list), do: embeddable_modifiers(list, [], [])
 
   defp embeddable_modifiers([:dotall, {:newline, :anycrlf} | t], acc, err),

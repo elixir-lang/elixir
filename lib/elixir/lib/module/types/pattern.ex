@@ -301,7 +301,7 @@ defmodule Module.Types.Pattern do
     stack = %{stack | meta: meta}
 
     # There is a separate errored? flag because failed is only set if the
-    # code is not generated. But we need to know if it errored? separetely
+    # code is not generated. But we need to know if it errored? separately
     # to decide if the clause is included in the return type or not.
     {trees, precise?, errored?, refined_types, args_types, context} =
       of_precise_head(patterns, guards, expected, previous, tag, stack, original)
