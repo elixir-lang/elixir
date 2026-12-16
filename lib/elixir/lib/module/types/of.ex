@@ -120,8 +120,7 @@ defmodule Module.Types.Of do
 
       # :throw_none is used to check if a guard may fail by
       # throwing on any refinement, see Module.Types.Pattern
-      %{reverse_arrow: reverse_arrow}
-      when reverse_arrow in [:except_none, :include_none, :throw_none] ->
+      %{reverse_arrow: reverse_arrow} when reverse_arrow not in [nil, :cache] ->
         new_type = opt_intersection(old_type, type)
 
         case empty?(new_type) do

@@ -160,13 +160,21 @@ defmodule Module.Types.Expr do
             _ -> {stack, false}
           end
 
+        # When the assignment is replayed, only the pattern receives
+        # the variables which changed (see Pattern.of_match/6)
+        right_stack =
+          case stack.reverse_arrow do
+            {:except_none, _changed} -> %{stack | reverse_arrow: {:except_none, nil}}
+            _ -> stack
+          end
+
         type_fun =
           fn pattern_type, context ->
             # See if we can use the expected type to further refine the pattern type,
             # if we cannot, use the pattern type as that will fail later on.
             type = opt_intersection(pattern_type, expected)
             type = if empty?(type), do: pattern_type, else: type
-            {result, context} = of_expr(right_expr, type, expr, stack, context)
+            {result, context} = of_expr(right_expr, type, expr, right_stack, context)
 
             # The function may still return a too broad type,
             # so we refine once again to assign the most appropriate to the pattern.
@@ -420,7 +428,7 @@ defmodule Module.Types.Expr do
   # clause (see `of_case_branches/5`). Otherwise, we refine the case expression
   # to the union of the clauses arguments.
   def of_expr({:case, meta, [case_expr, [do: _clauses]]}, expected, _expr, stack, context)
-      when stack.reverse_arrow in [:except_none, :include_none] do
+      when stack.reverse_arrow not in [nil, :cache] do
     version = Keyword.fetch!(meta, :version)
     {clauses, branch, bindings} = Map.fetch!(context.reverse_arrows, version)
     original = context
@@ -1348,18 +1356,14 @@ defmodule Module.Types.Expr do
   # Refines the variables in the expression with the given type, so they can be
   # used by the body (which may be `:all` if we don't know where they are used).
   # It receives the variables before and after the expression, alongside the
-  # variables used by it (the sources).
-  #
-  # The refinement is skipped when it cannot affect the variables used by the
-  # body (the targets). That's when the expression neither uses nor binds any
-  # variables, or when the body uses none of them and none of the sources were
-  # bound by an assignment, through which their refinements could propagate.
+  # variables used by it (the sources). The refinement is skipped when it cannot
+  # affect the variables used by the body (the targets).
   defp refine_expr(expr, type, body, {pre_vars, vars, used} = refine, stack, context) do
     with true <- used != %{} or map_size(vars) != map_size(pre_vars),
          {targets, direct?} <- body_targets(body, refine),
          true <- direct? or Enum.any?(used, &has_assignment?(&1, vars)) do
       {_, refined_context} =
-        of_expr(expr, type, expr, %{stack | reverse_arrow: :except_none}, context)
+        of_expr(expr, type, expr, %{stack | reverse_arrow: {:except_none, nil}}, context)
 
       refine_assignments(used, targets, context, stack, refined_context)
     else
@@ -1406,12 +1410,6 @@ defmodule Module.Types.Expr do
   # This may refine the variables used by the assignment, which are propagated
   # to their own assignments.
   #
-  # Refining a variable is only useful if it is used later on (the targets), such
-  # as by the body of a clause, so we only compute assignments which may lead to
-  # a target. Targets may be `:all`, when we don't know which variables are used.
-  # Otherwise they are stored alongside the lowest version among them, as there is
-  # no point in following variables with lower versions (see var_reaches_targets/4).
-  #
   # Assignments are sequential, so the variables used by an assignment were bound
   # by previous ones and we can process them in reverse order of their versions,
   # each at most once, without dealing with cycles.
@@ -1423,19 +1421,20 @@ defmodule Module.Types.Expr do
         context
 
       assignments ->
-        acc = {:gb_trees.empty(), %{}}
-        {queue, reaches} = enqueue_assignments(assignments, targets, vars, acc)
-        reverse_stack = %{stack | reverse_arrow: :except_none}
-        refine_assignments_queue(queue, reaches, targets, reverse_stack, context)
+        acc = {:gb_trees.empty(), %{}, %{}}
+        acc = enqueue_assignments(assignments, targets, vars, acc)
+        reverse_stack = %{stack | reverse_arrow: {:except_none, nil}}
+        refine_assignments_queue(acc, targets, reverse_stack, context)
     end
   end
 
-  defp refine_assignments_queue(queue, reaches, targets, stack, context) do
+  defp refine_assignments_queue({queue, reaches, changed}, targets, stack, context) do
     if :gb_trees.is_empty(queue) do
       context
     else
-      {_version, {match, used}, queue} = :gb_trees.take_largest(queue)
-      {_, refined_context} = of_expr(match, term(), match, stack, context)
+      {_version, {_, match, used}, queue} = :gb_trees.take_largest(queue)
+      replay_stack = %{stack | reverse_arrow: {:except_none, changed}}
+      {_, refined_context} = of_expr(match, term(), match, replay_stack, context)
 
       # In theory, the refinement should never fail, as the assignment is
       # replayed with a subset of the types it has already accepted.
@@ -1443,26 +1442,26 @@ defmodule Module.Types.Expr do
       # current refinement and the error will be reported elsewhere.
       # We also discard the context, so its failure does not leak.
       if refined_context.failed and not context.failed do
-        refine_assignments_queue(queue, reaches, targets, stack, context)
+        refine_assignments_queue({queue, reaches, changed}, targets, stack, context)
       else
         %{vars: vars} = refined_context
         assignments = changed_assignments(used, context.vars, vars)
-        {queue, reaches} = enqueue_assignments(assignments, targets, vars, {queue, reaches})
-        refine_assignments_queue(queue, reaches, targets, stack, refined_context)
+        acc = enqueue_assignments(assignments, targets, vars, {queue, reaches, changed})
+        refine_assignments_queue(acc, targets, stack, refined_context)
       end
     end
   end
 
-  # Returns the assignments of the used variables which changed. The variables used
-  # by an assignment existed before it, so their assignments always have lower versions
+  # Returns the used variables which changed alongside their assignments. The variables
+  # used by an assignment existed before it, so their assignments always have lower versions.
   defp changed_assignments(used, old_vars, vars) do
     Enum.reduce(used, [], fn version, acc ->
       case vars do
-        %{^version => %{type: type, assignment: triplet} = data}
+        %{^version => %{type: type, assignment: assignment} = data}
         when not is_map_key(data, :errored) ->
           case old_vars do
             %{^version => %{type: ^type}} -> acc
-            %{} -> [triplet | acc]
+            %{} -> [{version, assignment} | acc]
           end
 
         %{} ->
@@ -1472,10 +1471,13 @@ defmodule Module.Types.Expr do
   end
 
   defp enqueue_assignments(assignments, targets, vars, acc) do
-    Enum.reduce(assignments, acc, fn {version, match, used} = assignment, {queue, reaches} ->
+    Enum.reduce(assignments, acc, fn {var_version, assignment}, {queue, reaches, changed} ->
+      {version, _, _} = assignment
+      changed = Map.put(changed, var_version, true)
+
       case reaches_targets(assignment, targets, vars, reaches) do
-        {true, reaches} -> {:gb_trees.enter(version, {match, used}, queue), reaches}
-        {false, reaches} -> {queue, reaches}
+        {true, reaches} -> {:gb_trees.enter(version, assignment, queue), reaches, changed}
+        {false, reaches} -> {queue, reaches, changed}
       end
     end)
   end

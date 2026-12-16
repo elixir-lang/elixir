@@ -502,6 +502,7 @@ defmodule Module.Types.Pattern do
   defp of_pattern_refine(types, pattern_info, tag, stack, context) do
     pattern_info
     |> Enum.reverse()
+    |> Enum.reject(fn {version, pinned?, _node} -> not pinned? and unchanged?(version, stack) end)
     |> Enum.reduce({%{}, context}, fn {version, _pinned, node}, {changed, context} ->
       %{var: var, expr: expr, root: root, path: path} = node
 
@@ -703,15 +704,18 @@ defmodule Module.Types.Pattern do
     |> Enum.reduce(&opt_intersection/2)
   end
 
-  defp of_pattern_tree({:var, version}, _stack, context, overrides) do
+  defp of_pattern_tree({:var, version}, stack, context, overrides) do
     case overrides do
       %{^version => type} ->
         type
 
       %{} ->
         case context do
-          %{vars: %{^version => %{type: type}}} -> type
-          _ -> term()
+          %{vars: %{^version => %{type: type}}} ->
+            if unchanged?(version, stack), do: term(), else: type
+
+          _ ->
+            term()
         end
     end
   end
@@ -719,6 +723,15 @@ defmodule Module.Types.Pattern do
   defp of_pattern_tree(:key, _stack, _context, _overrides) do
     term()
   end
+
+  # When a match is replayed to propagate refinements, the reverse arrow
+  # has the variables which changed. The other variables have nothing to
+  # propagate, so they are typed as term() and the ones bound by the match
+  # are not refined (see Module.Types.Expr.refine_assignments/5)
+  defp unchanged?(version, %{reverse_arrow: {:except_none, %{} = changed}}),
+    do: not is_map_key(changed, version)
+
+  defp unchanged?(_version, _stack), do: false
 
   @doc """
   Function used to assign a type to a variable. Used by %struct{}
@@ -1194,7 +1207,7 @@ defmodule Module.Types.Pattern do
   end
 
   defp of_guards(guards, changed, vars, tag, stack, context) do
-    stack = %{stack | reverse_arrow: :except_none}
+    stack = %{stack | reverse_arrow: {:except_none, nil}}
 
     context =
       init_pattern_info(context, %{
