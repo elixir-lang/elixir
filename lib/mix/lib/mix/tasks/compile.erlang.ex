@@ -88,10 +88,11 @@ defmodule Mix.Tasks.Compile.Erlang do
       end)
 
     compile_path = Path.relative_to(compile_path, File.cwd!())
-    erls = scan_sources(files, include_path, source_paths, compile_path, opts)
+    erls = scan_sources(files, erlc_options, source_paths, compile_path)
 
     {sorted, parallel} = topsort_and_parallelize(erls, compile_path)
-    opts = [parallel: MapSet.new(parallel)] ++ opts
+    cache_key = {erlc_options, :compile.env_compiler_options()}
+    opts = [parallel: MapSet.new(parallel), cache_key: cache_key] ++ opts
 
     Erlang.compile_entries(manifest(), sorted, :erl, :beam, opts, fn input, _output ->
       # We're purging the module because a previous compiler (for example, Phoenix)
@@ -142,11 +143,18 @@ defmodule Mix.Tasks.Compile.Erlang do
 
   ## Internal helpers
 
-  defp scan_sources(files, include_path, source_paths, compile_path, opts) do
-    include_paths = [include_path | source_paths]
+  defp scan_sources(files, erlc_options, source_paths, compile_path) do
+    # Mirror the include paths and macros given to the compiler,
+    # so we find the same headers it does
+    include_paths = for({:i, dir} <- erlc_options, do: dir) ++ source_paths
+
+    macros =
+      for opt <- erlc_options, macro = macro_from_option(opt), do: macro
+
+    epp_opts = [includes: include_paths, macros: macros]
 
     files
-    |> Task.async_stream(&scan_source(&1, include_paths, compile_path, opts),
+    |> Task.async_stream(&scan_source(&1, epp_opts, compile_path),
       timeout: :infinity,
       ordered: false
     )
@@ -156,19 +164,24 @@ defmodule Mix.Tasks.Compile.Erlang do
     end)
   end
 
-  defp scan_source(file, include_paths, compile_path, opts) do
+  defp macro_from_option({:d, name}) when is_atom(name), do: name
+  defp macro_from_option({:d, name, value}) when is_atom(name), do: {name, value}
+  defp macro_from_option(_), do: nil
+
+  defp scan_source(file, epp_opts, compile_path) do
     erl_file = %{
       file: file,
       module: module_from_artifact(file),
       deps: [],
+      transforms: [],
       includes: [],
       status: :ok
     }
 
-    case :epp.parse_file(Erlang.to_erl_file(file), include_paths, []) do
+    case :epp.parse_file(Erlang.to_erl_file(file), epp_opts) do
       {:ok, forms} ->
         erl_file = List.foldl(tl(forms), erl_file, &do_form(file, &1, &2))
-        {:ok, maybe_stale(erl_file, compile_path, opts[:force])}
+        {:ok, maybe_stale(erl_file, compile_path)}
 
       {:error, _error} ->
         :error
@@ -191,7 +204,8 @@ defmodule Mix.Tasks.Compile.Erlang do
         %{erl | deps: [behaviour | erl.deps]}
 
       {:attribute, _, :compile, value} ->
-        %{erl | deps: add_parse_transforms(value, erl.deps)}
+        transforms = parse_transforms(value)
+        %{erl | deps: transforms ++ erl.deps, transforms: transforms ++ erl.transforms}
 
       _ ->
         erl
@@ -201,8 +215,8 @@ defmodule Mix.Tasks.Compile.Erlang do
   defp topsort_and_parallelize(erls, compile_path) do
     graph = :digraph.new()
 
-    for %{module: module, status: status, file: file} <- erls do
-      :digraph.add_vertex(graph, module, {file, status})
+    for %{module: module, status: status, file: file, transforms: transforms} <- erls do
+      :digraph.add_vertex(graph, module, {file, status, transforms})
     end
 
     for %{module: module, deps: deps} <- erls, dep <- deps do
@@ -213,10 +227,19 @@ defmodule Mix.Tasks.Compile.Erlang do
 
     try do
       if vertices = :digraph_utils.topsort(graph) do
-        sorted =
-          Enum.reduce(vertices, [], fn module, acc ->
-            {_, {file, status}} = :digraph.vertex(graph, module)
-            [{status, file, Path.join(compile_path, "#{module}.beam")} | acc]
+        # Traverse dependencies first, so if a parse transform is stale,
+        # the modules using it are also marked as stale
+        {sorted, _stale} =
+          vertices
+          |> Enum.reverse()
+          |> Enum.map_reduce(MapSet.new(), fn module, stale ->
+            {_, {file, status, transforms}} = :digraph.vertex(graph, module)
+
+            status =
+              if Enum.any?(transforms, &MapSet.member?(stale, &1)), do: :stale, else: status
+
+            stale = if status == :stale, do: MapSet.put(stale, module), else: stale
+            {{status, file, Path.join(compile_path, "#{module}.beam")}, stale}
           end)
 
         parallel =
@@ -237,19 +260,14 @@ defmodule Mix.Tasks.Compile.Erlang do
     end
   end
 
-  defp add_parse_transforms(compile, deps) do
-    compile
-    |> List.wrap()
-    |> Enum.reduce(deps, fn
-      {:parse_transform, transform}, deps -> [transform | deps]
-      _, deps -> deps
-    end)
+  defp parse_transforms(compile) do
+    for {:parse_transform, transform} <- List.wrap(compile), do: transform
   end
 
-  defp maybe_stale(erl, compile_path, force) do
+  defp maybe_stale(erl, compile_path) do
     beam = Path.join(compile_path, "#{erl.module}.beam")
 
-    if force || Mix.Utils.stale?([erl.file | erl.includes], [beam]) do
+    if Mix.Utils.stale?([erl.file | erl.includes], [beam]) do
       %{erl | status: :stale}
     else
       erl

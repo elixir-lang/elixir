@@ -10,6 +10,8 @@ defmodule Mix.Tasks.Compile.ErlangTest do
 
   defmacro position(line, column), do: {line, column}
 
+  @compile {:no_warn_undefined, [:custom, :transformed, :macro]}
+
   setup config do
     erlc_options = Map.get(config, :erlc_options, [])
     Mix.ProjectStack.post_config(erlc_options: erlc_options)
@@ -197,6 +199,95 @@ defmodule Mix.Tasks.Compile.ErlangTest do
       assert capture_io(fn ->
                Mix.Tasks.Compile.Erlang.run(["--all-warnings"])
              end) == ""
+    end)
+  end
+
+  @tag erlc_options: [{:i, ~c"custom"}]
+  test "recompiles files when headers in :i directories change" do
+    in_fixture("compile_erlang", fn ->
+      File.mkdir_p!("custom")
+      File.write!("custom/custom.hrl", "-define(VALUE, 1).\n")
+
+      File.write!("src/custom.erl", """
+      -module(custom).
+      -export([value/0]).
+      -include("custom.hrl").
+      value() -> ?VALUE.
+      """)
+
+      assert Mix.Tasks.Compile.Erlang.run([]) == {:ok, []}
+      assert :custom.value() == 1
+
+      File.write!("custom/custom.hrl", "-define(VALUE, 2).\n")
+      ensure_touched("custom/custom.hrl", "_build/dev/lib/sample/ebin/custom.beam")
+
+      assert Mix.Tasks.Compile.Erlang.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled src/custom.erl"]}
+      refute_received {:mix_shell, :info, ["Compiled src/b.erl"]}
+      assert :custom.value() == 2
+    end)
+  end
+
+  test "recompiles files when their parse transforms change" do
+    in_fixture("compile_erlang", fn ->
+      File.write!("src/transform.erl", """
+      -module(transform).
+      -export([parse_transform/2]).
+      parse_transform(Forms, _) ->
+          Forms ++ [{function, 99, value, 0, [{clause, 99, [], [], [{integer, 99, 1}]}]}].
+      """)
+
+      File.write!("src/transformed.erl", """
+      -module(transformed).
+      -compile({parse_transform, transform}).
+      -export([value/0]).
+      """)
+
+      assert Mix.Tasks.Compile.Erlang.run([]) == {:ok, []}
+      assert :transformed.value() == 1
+
+      File.write!("src/transform.erl", """
+      -module(transform).
+      -export([parse_transform/2]).
+      parse_transform(Forms, _) ->
+          Forms ++ [{function, 99, value, 0, [{clause, 99, [], [], [{integer, 99, 2}]}]}].
+      """)
+
+      ensure_touched("src/transform.erl", "_build/dev/lib/sample/ebin/transform.beam")
+
+      assert Mix.Tasks.Compile.Erlang.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled src/transform.erl"]}
+      assert_received {:mix_shell, :info, ["Compiled src/transformed.erl"]}
+      refute_received {:mix_shell, :info, ["Compiled src/b.erl"]}
+      assert :transformed.value() == 2
+    end)
+  end
+
+  test "recompiles all files when erlc_options change" do
+    in_fixture("compile_erlang", fn ->
+      File.write!("src/macro.erl", """
+      -module(macro).
+      -export([value/0]).
+      -ifdef(VALUE).
+      value() -> ?VALUE.
+      -else.
+      value() -> undefined.
+      -endif.
+      """)
+
+      assert Mix.Tasks.Compile.Erlang.run([]) == {:ok, []}
+      assert :macro.value() == :undefined
+
+      Mix.Project.pop()
+      Mix.ProjectStack.post_config(erlc_options: [{:d, :VALUE, 1}])
+      Mix.Project.push(MixTest.Case.Sample)
+
+      assert Mix.Tasks.Compile.Erlang.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled src/macro.erl"]}
+      assert_received {:mix_shell, :info, ["Compiled src/b.erl"]}
+      assert :macro.value() == 1
+
+      assert Mix.Tasks.Compile.Erlang.run([]) == {:noop, []}
     end)
   end
 

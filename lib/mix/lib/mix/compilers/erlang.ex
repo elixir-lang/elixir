@@ -5,7 +5,7 @@
 defmodule Mix.Compilers.Erlang do
   @moduledoc false
 
-  @manifest_vsn 1
+  @manifest_vsn 2
 
   @typedoc """
   Options for `compile/6`.
@@ -83,11 +83,9 @@ defmodule Mix.Compilers.Erlang do
         ) :: {Mix.Task.Compiler.status(), [Mix.Task.Compiler.Diagnostic.t()]}
   def compile(manifest, mappings, src_ext, dest_ext, opts, callback)
       when is_atom(src_ext) and is_atom(dest_ext) and is_list(opts) do
-    force = opts[:force]
-
     entries =
       for {src, dest} <- mappings,
-          target <- extract_entries(src, src_ext, dest, dest_ext, force),
+          target <- extract_entries(src, src_ext, dest, dest_ext),
           do: target
 
     if preload = entries != [] && opts[:preload] do
@@ -99,11 +97,18 @@ defmodule Mix.Compilers.Erlang do
 
   @doc false
   def compile_entries(manifest, mappings, src_ext, dest_ext, opts, callback) do
-    stale = for {:stale, src, dest} <- mappings, do: {src, dest}
-
     # Get the previous entries from the manifest
     timestamp = System.os_time(:second)
-    old_entries = entries = read_manifest(manifest)
+    {entries, old_cache_key} = read_manifest_and_cache_key(manifest)
+    old_entries = entries
+
+    # If forced or the cache key changed, all entries are stale
+    stale =
+      if opts[:force] || opts[:cache_key] != old_cache_key do
+        for {_status, src, dest} <- mappings, do: {src, dest}
+      else
+        for {:stale, src, dest} <- mappings, do: {src, dest}
+      end
 
     # Files to remove are the ones in the manifest but they no longer have a source
     removed =
@@ -154,7 +159,10 @@ defmodule Mix.Compilers.Erlang do
       {status, new_entries, warnings, errors} =
         Enum.reduce(serial_results ++ parallel_results, {:ok, [], [], []}, &combine_results/2)
 
-      write_manifest(manifest, entries ++ new_entries, timestamp)
+      # Only store the new cache key on success, so failed files are
+      # recompiled in the next run
+      cache_key = if status == :ok, do: opts[:cache_key], else: old_cache_key
+      write_manifest(manifest, entries ++ new_entries, cache_key, timestamp)
 
       # Return status and diagnostics
       warnings = manifest_warnings(entries) ++ to_diagnostics(warnings, :warning)
@@ -236,14 +244,14 @@ defmodule Mix.Compilers.Erlang do
     manifest_warnings(entries)
   end
 
-  defp extract_entries(src_dir, src_ext, dest_dir, dest_ext, force) do
+  defp extract_entries(src_dir, src_ext, dest_dir, dest_ext) do
     files = Mix.Utils.extract_files(List.wrap(src_dir), List.wrap(src_ext))
 
     for file <- files do
       module = module_from_artifact(file)
       target = Path.join(dest_dir, module <> "." <> to_string(dest_ext))
 
-      if force || Mix.Utils.stale?([file], [target]) do
+      if Mix.Utils.stale?([file], [target]) do
         {:stale, file, target}
       else
         {:ok, file, target}
@@ -256,20 +264,26 @@ defmodule Mix.Compilers.Erlang do
   end
 
   # The manifest file contains a list of {dest, warnings} tuples
+  # and the cache key used by the compiler
   defp read_manifest(file) do
+    {entries, _cache_key} = read_manifest_and_cache_key(file)
+    entries
+  end
+
+  defp read_manifest_and_cache_key(file) do
     try do
       file |> File.read!() |> :erlang.binary_to_term()
     rescue
-      _ -> []
+      _ -> {[], nil}
     else
-      {@manifest_vsn, data} when is_list(data) -> data
-      _ -> []
+      {@manifest_vsn, data, cache_key} when is_list(data) -> {data, cache_key}
+      _ -> {[], nil}
     end
   end
 
-  defp write_manifest(file, entries, timestamp) do
+  defp write_manifest(file, entries, cache_key, timestamp) do
     File.mkdir_p!(Path.dirname(file))
-    File.write!(file, :erlang.term_to_binary({@manifest_vsn, entries}))
+    File.write!(file, :erlang.term_to_binary({@manifest_vsn, entries, cache_key}))
     File.touch!(file, timestamp)
   end
 
