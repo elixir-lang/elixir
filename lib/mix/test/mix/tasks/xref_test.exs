@@ -430,6 +430,37 @@ defmodule Mix.Tasks.XrefTest do
       """)
     end
 
+    test "files without modules" do
+      files = %{
+        "lib/a.ex" => """
+        defmodule A do
+          def a, do: :ok
+        end
+        """,
+        "lib/b.ex" => """
+        defmodule B do
+        end
+        """,
+        "lib/script.ex" => """
+        if A.a() == :not_ok do
+          defmodule Script do
+          end
+        end
+        """
+      }
+
+      assert_graph(
+        [],
+        """
+        lib/a.ex
+        lib/b.ex
+        lib/script.ex
+        `-- lib/a.ex (compile)
+        """,
+        files: files
+      )
+    end
+
     test "stats" do
       assert_graph(["--format", "stats"], """
       Tracked files: 5 (nodes)

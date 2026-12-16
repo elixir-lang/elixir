@@ -174,7 +174,7 @@ defmodule Mix.Compilers.Elixir do
 
     tracers = Keyword.get_lazy(opts, :tracers, fn -> Code.get_compiler_option(:tracers) end)
 
-    {modules, exports, changed, sources_stats} =
+    {modules, exports, changed, sources_stats, moduleless} =
       if force? do
         compiler_info_from_force(manifest, all_paths, all_modules, dest, tracers)
       else
@@ -250,6 +250,7 @@ defmodule Mix.Compilers.Elixir do
           changed: [],
           held: held,
           pending_modules: modules,
+          moduleless: moduleless,
           stale_exports: stale_exports,
           consolidation: consolidation,
           tracers: tracers
@@ -466,7 +467,7 @@ defmodule Mix.Compilers.Elixir do
     # would have an outdated manifest.
     File.rm(manifest)
 
-    {%{}, %{}, all_paths, sources_stats}
+    {%{}, %{}, all_paths, sources_stats, []}
   end
 
   # If the user does a change, compilation fails, and then they revert
@@ -527,27 +528,29 @@ defmodule Mix.Compilers.Elixir do
           do: {path, Mix.Utils.last_modified_and_size(path)}
 
     # Sources that have changed on disk or
-    # any modules associated with them need to be recompiled
-    changed =
-      Enum.reduce(all_sources, checkpoint_changed, fn
+    # any modules associated with them need to be recompiled.
+    # We also collect sources without modules, see update_stale_entries.
+    {changed, moduleless} =
+      Enum.reduce(all_sources, {checkpoint_changed, []}, fn
         {source,
          source(external: external, size: size, mtime: mtime, digest: digest, modules: modules)},
-        acc ->
+        {acc, moduleless} ->
           {last_mtime, last_size} = Map.fetch!(sources_stats, source)
+          moduleless = if modules == [], do: [source | moduleless], else: moduleless
 
           cond do
             Enum.any?(external, &stale_external?(&1, sources_stats)) or
                 has_any_key?(modules_to_recompile, modules) ->
-              Map.put(acc, source, true)
+              {Map.put(acc, source, true), moduleless}
 
             size != last_size or
               has_any_key?(stale_modules, modules) or
                 (last_mtime != mtime and
                    (missing_beam_file?(dest, modules) or digest_changed?(source, digest))) ->
-              Map.put(acc, source, true)
+              {Map.put(acc, source, true), moduleless}
 
             true ->
-              acc
+              {acc, moduleless}
           end
       end)
 
@@ -573,6 +576,7 @@ defmodule Mix.Compilers.Elixir do
       update_stale_entries(
         all_modules,
         all_sources,
+        moduleless,
         removed ++ changed,
         stale_modules,
         stale_exports,
@@ -589,7 +593,7 @@ defmodule Mix.Compilers.Elixir do
       |> Enum.sort()
       |> Enum.map(&elem(&1, 1))
 
-    {modules, exports, changed, sources_stats}
+    {modules, exports, changed, sources_stats, moduleless}
   end
 
   defp stale_external?({external, {mtime, size}, digest}, sources_stats) do
@@ -822,6 +826,7 @@ defmodule Mix.Compilers.Elixir do
   defp update_stale_entries(
          modules,
          _sources,
+         _moduleless,
          [],
          stale_modules,
          stale_exports,
@@ -835,6 +840,7 @@ defmodule Mix.Compilers.Elixir do
   defp update_stale_entries(
          modules,
          sources,
+         moduleless,
          changed,
          stale_modules,
          stale_exports,
@@ -844,7 +850,31 @@ defmodule Mix.Compilers.Elixir do
     changed = Map.from_keys(changed, true)
     Enum.each(changed, fn {file, true} -> trace_purge(file, sources, tracers) end)
     reducer = &remove_stale_entry(&1, &2, sources, stale_exports, compile_path, tracers)
-    remove_stale_entries(modules, %{}, changed, stale_modules, reducer)
+
+    {pending_modules, exports, changed, stale_modules} =
+      remove_stale_entries(modules, %{}, changed, stale_modules, reducer)
+
+    # Files without modules are not reached by the entries above, so we
+    # check their compile references directly. Their code runs at compile
+    # time, so they have no other references that would require recompilation.
+    changed =
+      Enum.reduce(moduleless, changed, fn file, changed ->
+        case sources do
+          %{^file => source(modules: [], compile_references: compile_references)}
+          when not is_map_key(changed, file) ->
+            if has_any_key?(stale_modules, compile_references) do
+              trace_purge(file, sources, tracers)
+              Map.put(changed, file, true)
+            else
+              changed
+            end
+
+          %{} ->
+            changed
+        end
+      end)
+
+    {pending_modules, exports, Map.keys(changed)}
   end
 
   defp remove_stale_entries(modules, exports, old_changed, old_stale, reducer) do
@@ -854,7 +884,7 @@ defmodule Mix.Compilers.Elixir do
     if map_size(new_stale) > map_size(old_stale) or map_size(new_changed) > map_size(old_changed) do
       remove_stale_entries(pending_modules, exports, new_changed, new_stale, reducer)
     else
-      {pending_modules, exports, Map.keys(new_changed)}
+      {pending_modules, exports, new_changed, new_stale}
     end
   end
 
@@ -1552,6 +1582,7 @@ defmodule Mix.Compilers.Elixir do
       changed: changed,
       held: held,
       pending_modules: pending_modules,
+      moduleless: moduleless,
       stale_exports: stale_exports,
       tracers: tracers
     } = state
@@ -1570,6 +1601,7 @@ defmodule Mix.Compilers.Elixir do
       update_stale_entries(
         pending_modules,
         sources,
+        moduleless,
         changed,
         %{},
         known_stale_exports,

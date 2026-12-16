@@ -1329,6 +1329,70 @@ defmodule Mix.Tasks.Compile.ElixirTest do
     end)
   end
 
+  test "recompiles compile-time dependents without modules" do
+    in_fixture("no_mixfile", fn ->
+      Mix.Project.push(MixTest.Case.Sample)
+
+      File.write!("lib/a.ex", """
+      defmodule A do
+        def v, do: 1
+      end
+      """)
+
+      File.write!("lib/b.ex", """
+      defmodule B do
+        defstruct [:v]
+      end
+      """)
+
+      # C only has an export dependency on B, so it is
+      # recompiled once B is compiled and its exports change
+      File.write!("lib/c.ex", """
+      defmodule C do
+        def c(%B{}), do: :ok
+        def c, do: :ok
+      end
+      """)
+
+      File.write!("lib/script_a.ex", """
+      if A.v() == 22 do
+        defmodule ScriptA do
+        end
+      end
+      """)
+
+      File.write!("lib/script_c.ex", """
+      C.c()
+      """)
+
+      assert Mix.Tasks.Compile.Elixir.run(["--verbose"]) == {:ok, []}
+      refute Code.ensure_loaded?(ScriptA)
+      flush()
+
+      File.write!("lib/a.ex", """
+      defmodule A do
+        def v, do: 22
+      end
+      """)
+
+      File.write!("lib/b.ex", """
+      defmodule B do
+        defstruct [:v, :w]
+      end
+      """)
+
+      assert Mix.Tasks.Compile.Elixir.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled lib/a.ex"]}
+      assert_received {:mix_shell, :info, ["Compiled lib/b.ex"]}
+      assert_received {:mix_shell, :info, ["Compiled lib/c.ex"]}
+      assert_received {:mix_shell, :info, ["Compiled lib/script_a.ex"]}
+      assert_received {:mix_shell, :info, ["Compiled lib/script_c.ex"]}
+      assert Code.ensure_loaded?(ScriptA)
+    end)
+  after
+    purge([A, B, C, ScriptA])
+  end
+
   test "recompiles dependent changed modules without beam files" do
     in_fixture("no_mixfile", fn ->
       Mix.Project.push(MixTest.Case.Sample)
