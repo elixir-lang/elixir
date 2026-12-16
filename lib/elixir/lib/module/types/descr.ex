@@ -81,7 +81,10 @@ defmodule Module.Types.Descr do
   @empty_intersection [0, :bdd_bot]
   @empty_difference [0, :bdd_bot]
 
-  defguard is_descr(descr) when is_map(descr) or descr == :term
+  defguardp is_polymorphic(descr)
+            when is_tuple(descr) and tuple_size(descr) == 2 and elem(descr, 0) == :type_variables
+
+  defguard is_descr(descr) when is_map(descr) or descr == :term or is_polymorphic(descr)
 
   defp descr_key?(:term, _key), do: true
   defp descr_key?(descr, key), do: is_map_key(descr, key)
@@ -230,12 +233,285 @@ defmodule Module.Types.Descr do
   defp rec_node(term, _key, _env) when is_descr(term) or is_rec_node(term), do: term
   defp rec_node(term, key, env), do: {key, term, env}
 
+  ## Type variables
+  #
+  # A type with type variables at its top level is `{:type_variables, bdd}`,
+  # where `bdd` is the outer decision diagram of "Implementing Set-Theoretic
+  # Types", Section 4.5: its atoms are variables and its leaves are descrs
+  # without top-level variables. A diagram is either `{:leaf, descr}` or
+  # `{:node, variable, positive, negative}`, standing for
+  # `(variable and positive) or (not variable and negative)`, with variables
+  # in Erlang term order along every path. The `var_bdd_*` functions below
+  # implement it.
+  #
+  # Variables below constructors are stored in the constructor as any other
+  # type. A type without top-level variables keeps its usual representation,
+  # so monomorphic code never meets the polymorphic one.
+  #
+  # Leaves may be gradual: the static and dynamic parts are kept per leaf, so
+  # `:dynamic` never holds a polymorphic type and `dynamic()` floats up to
+  # just below the variables.
+  #
+  # Connectives unfold recursive nodes before looking for top-level variables,
+  # since the unfolding of a node may have some. Diagrams therefore never have
+  # nodes as leaves, and comparing leaves pairwise is exact.
+  #
+  # The bare connectives only reduce diagrams structurally: emptiness checks
+  # use them, and semantic simplification would start new emptiness checks
+  # without the memo of the current one. The optimized connectives simplify.
+
+  @doc """
+  Creates a fresh type variable with the given display name.
+
+  The identity of a variable is distinct from its display name, so calling
+  this function twice creates two different variables. Reuse the returned
+  value for repeated occurrences of the same variable.
+  """
+  def var(name) when is_atom(name) do
+    identity = {:type_variable, :erlang.unique_integer([:positive, :monotonic]), name}
+    {:type_variables, var_bdd_variable(identity, :term, @none)}
+  end
+
+  @doc """
+  Returns the type variables that occur at the top level of a type.
+
+  Variables below a tuple, map, list, function, or another constructor
+  are not included. The result is syntactic: it may include variables
+  that do not change the type, as types built with the bare operations
+  are not simplified.
+  """
+  def top_vars(descr) do
+    case unfold(descr) do
+      {:type_variables, bdd} ->
+        var_bdd_variables(bdd, MapSet.new())
+
+      _ ->
+        MapSet.new()
+    end
+  end
+
+  # Wraps a diagram in a polymorphic descriptor.
+  defp wrap_polymorphic({:leaf, descr}), do: descr
+  defp wrap_polymorphic(bdd), do: {:type_variables, bdd}
+
+  # Unwraps a polymorphic descriptor to a diagram.
+  defp polymorphic_bdd({:type_variables, bdd}), do: bdd
+  defp polymorphic_bdd(:term), do: var_bdd_leaf(:term)
+  defp polymorphic_bdd(%{} = descr), do: var_bdd_leaf(descr)
+  defp polymorphic_bdd(node), do: node |> unfold() |> polymorphic_bdd()
+
+  # Lifts a set connective on descrs to diagrams. The arguments are unfolded.
+  defp polymorphic_operation(left, right, leaf_operation) do
+    var_bdd_operation(polymorphic_bdd(left), polymorphic_bdd(right), leaf_operation)
+    |> wrap_polymorphic()
+  end
+
+  defp polymorphic_map_leaves({:type_variables, bdd}, fun),
+    do: bdd |> var_bdd_map_leaves(fun) |> wrap_polymorphic()
+
+  # Constructor-specific operations work on the monomorphic descriptor:
+  # top-level variable tests are erased by unioning the leaves; variables
+  # below constructors remain. The result contains the type, so lookups stay
+  # sound, but an error such as `:badmap` for `x` is decided as if `x` were
+  # `term()`.
+  defp monomorphic_descr({:type_variables, bdd}) do
+    var_bdd_union_leaves(bdd)
+  end
+
+  defp monomorphic({:type_variables, _} = descr), do: monomorphic_descr(descr)
+  defp monomorphic(descr), do: descr
+
+  defp simplify_polymorphic({:type_variables, bdd}),
+    do: bdd |> simplify_polymorphic([]) |> wrap_polymorphic()
+
+  defp simplify_polymorphic(descr), do: descr
+
+  # Removes a test on a variable when one of its branches is equivalent to
+  # the whole diagram, under the tests of the enclosing nodes.
+  defp simplify_polymorphic({:leaf, _descr} = leaf, _context), do: leaf
+
+  defp simplify_polymorphic({:node, variable, positive, negative}, context) do
+    positive = simplify_polymorphic(positive, [{:positive, variable} | context])
+    negative = simplify_polymorphic(negative, [{:negative, variable} | context])
+    bdd = var_bdd_node(variable, positive, negative)
+    in_context = polymorphic_with_context(bdd, context)
+
+    cond do
+      polymorphic_equivalent?(in_context, polymorphic_with_context(positive, context)) ->
+        positive
+
+      polymorphic_equivalent?(in_context, polymorphic_with_context(negative, context)) ->
+        negative
+
+      true ->
+        bdd
+    end
+  end
+
+  defp polymorphic_with_context(bdd, context) do
+    :lists.foldl(
+      fn
+        {:positive, variable}, acc -> var_bdd_node(variable, acc, var_bdd_leaf(@none))
+        {:negative, variable}, acc -> var_bdd_node(variable, var_bdd_leaf(@none), acc)
+      end,
+      bdd,
+      context
+    )
+  end
+
+  defp polymorphic_equivalent?(left, right) do
+    var_bdd_all_pairs?(left, right, &subtype?/2) and var_bdd_all_pairs?(right, left, &subtype?/2)
+  end
+
+  defp var_bdd_leaf(descr), do: {:leaf, descr}
+
+  defp var_bdd_variable(variable, top, bottom) do
+    var_bdd_node(variable, var_bdd_leaf(top), var_bdd_leaf(bottom))
+  end
+
+  defp var_bdd_node(_variable, same, same), do: same
+  defp var_bdd_node(variable, positive, negative), do: {:node, variable, positive, negative}
+
+  defp var_bdd_map_leaves({:leaf, descr}, fun), do: var_bdd_leaf(fun.(descr))
+
+  defp var_bdd_map_leaves({:node, variable, positive, negative}, fun) do
+    var_bdd_node(variable, var_bdd_map_leaves(positive, fun), var_bdd_map_leaves(negative, fun))
+  end
+
+  # The union of the leaves of the diagram.
+  defp var_bdd_union_leaves({:leaf, descr}), do: descr
+
+  defp var_bdd_union_leaves({:node, _variable, positive, negative}),
+    do: bare_union(var_bdd_union_leaves(positive), var_bdd_union_leaves(negative))
+
+  # Whether `fun` holds for some leaf, or for every leaf. Both stop early.
+  defp var_bdd_any_leaf?({:leaf, descr}, fun), do: fun.(descr)
+
+  defp var_bdd_any_leaf?({:node, _variable, positive, negative}, fun),
+    do: var_bdd_any_leaf?(positive, fun) or var_bdd_any_leaf?(negative, fun)
+
+  defp var_bdd_all_leaves?({:leaf, descr}, fun), do: fun.(descr)
+
+  defp var_bdd_all_leaves?({:node, _variable, positive, negative}, fun),
+    do: var_bdd_all_leaves?(positive, fun) and var_bdd_all_leaves?(negative, fun)
+
+  # The variables tested by the diagram, as a set of variable types.
+  defp var_bdd_variables({:leaf, _descr}, acc), do: acc
+
+  defp var_bdd_variables({:node, identity, positive, negative}, acc) do
+    acc = MapSet.put(acc, {:type_variables, var_bdd_variable(identity, :term, @none)})
+    acc = var_bdd_variables(positive, acc)
+    var_bdd_variables(negative, acc)
+  end
+
+  # Checks `fun` on every pair of leaves reached by compatible paths, that is,
+  # paths that do not test a variable with opposite signs. Since variables are
+  # interpreted independently, `fun` decides a relation between the two
+  # diagrams when it decides it between leaves.
+  defp var_bdd_all_pairs?({:leaf, left}, {:leaf, right}, fun), do: fun.(left, right)
+
+  defp var_bdd_all_pairs?({:node, _variable, positive, negative}, {:leaf, _} = right, fun) do
+    var_bdd_all_pairs?(positive, right, fun) and var_bdd_all_pairs?(negative, right, fun)
+  end
+
+  defp var_bdd_all_pairs?({:leaf, _} = left, {:node, _variable, positive, negative}, fun) do
+    var_bdd_all_pairs?(left, positive, fun) and var_bdd_all_pairs?(left, negative, fun)
+  end
+
+  defp var_bdd_all_pairs?(
+         {:node, left_variable, left_positive, left_negative} = left,
+         {:node, right_variable, right_positive, right_negative} = right,
+         fun
+       ) do
+    cond do
+      left_variable < right_variable ->
+        var_bdd_all_pairs?(left_positive, right, fun) and
+          var_bdd_all_pairs?(left_negative, right, fun)
+
+      left_variable > right_variable ->
+        var_bdd_all_pairs?(left, right_positive, fun) and
+          var_bdd_all_pairs?(left, right_negative, fun)
+
+      true ->
+        var_bdd_all_pairs?(left_positive, right_positive, fun) and
+          var_bdd_all_pairs?(left_negative, right_negative, fun)
+    end
+  end
+
+  # The lines of the diagram as `{positive, negative, leaf}` triples.
+  defp var_bdd_to_dnf(bdd), do: var_bdd_to_dnf(bdd, [], [], [])
+
+  defp var_bdd_to_dnf({:leaf, descr}, positive, negative, acc) do
+    [{Enum.reverse(positive), Enum.reverse(negative), descr} | acc]
+  end
+
+  defp var_bdd_to_dnf({:node, variable, positive, negative}, positives, negatives, acc) do
+    acc = var_bdd_to_dnf(negative, positives, [variable | negatives], acc)
+    var_bdd_to_dnf(positive, [variable | positives], negatives, acc)
+  end
+
+  # Applies a connective on descrs to every pair of leaves reached by
+  # compatible paths.
+  defp var_bdd_operation({:leaf, left}, {:leaf, right}, leaf_operation) do
+    var_bdd_leaf(leaf_operation.(left, right))
+  end
+
+  defp var_bdd_operation(
+         {:node, variable, positive, negative},
+         {:leaf, _} = right,
+         leaf_operation
+       ) do
+    var_bdd_node(
+      variable,
+      var_bdd_operation(positive, right, leaf_operation),
+      var_bdd_operation(negative, right, leaf_operation)
+    )
+  end
+
+  defp var_bdd_operation({:leaf, _} = left, {:node, variable, positive, negative}, leaf_operation) do
+    var_bdd_node(
+      variable,
+      var_bdd_operation(left, positive, leaf_operation),
+      var_bdd_operation(left, negative, leaf_operation)
+    )
+  end
+
+  defp var_bdd_operation(
+         {:node, left_variable, left_positive, left_negative} = left,
+         {:node, right_variable, right_positive, right_negative} = right,
+         leaf_operation
+       ) do
+    cond do
+      left_variable < right_variable ->
+        var_bdd_node(
+          left_variable,
+          var_bdd_operation(left_positive, right, leaf_operation),
+          var_bdd_operation(left_negative, right, leaf_operation)
+        )
+
+      left_variable > right_variable ->
+        var_bdd_node(
+          right_variable,
+          var_bdd_operation(left, right_positive, leaf_operation),
+          var_bdd_operation(left, right_negative, leaf_operation)
+        )
+
+      true ->
+        var_bdd_node(
+          left_variable,
+          var_bdd_operation(left_positive, right_positive, leaf_operation),
+          var_bdd_operation(left_negative, right_negative, leaf_operation)
+        )
+    end
+  end
+
   @doc """
   Gets the upper bound of a gradual type.
 
   This is the same as removing the gradual type.
   """
   def upper_bound(%{dynamic: dynamic}), do: dynamic
+  def upper_bound({:type_variables, _} = descr), do: polymorphic_map_leaves(descr, &upper_bound/1)
   def upper_bound({_, _, _} = node), do: upper_bound(unfold(node))
   def upper_bound(static), do: static
 
@@ -247,6 +523,7 @@ defmodule Module.Types.Descr do
   """
   def lower_bound(:term), do: :term
   def lower_bound({_, _, _} = node), do: lower_bound(unfold(node))
+  def lower_bound({:type_variables, _} = descr), do: polymorphic_map_leaves(descr, &lower_bound/1)
   def lower_bound(type), do: Map.delete(type, :dynamic)
 
   ## Function constructors
@@ -394,8 +671,13 @@ defmodule Module.Types.Descr do
 
   """
   def domain_to_args(descr) do
-    descr = unfold(descr)
+    case unfold(descr) do
+      {:type_variables, _} = descr -> descr |> monomorphic_descr() |> domain_to_args()
+      descr -> domain_to_args_unfolded(descr)
+    end
+  end
 
+  defp domain_to_args_unfolded(descr) do
     case :maps.take(:dynamic, descr) do
       :error ->
         unwrap_domain_tuple(descr, fn {:closed, elems} -> elems end)
@@ -432,8 +714,10 @@ defmodule Module.Types.Descr do
   def gradual?(:term), do: false
 
   def gradual?(descr) do
-    descr = unfold(descr)
-    is_map_key(descr, :dynamic)
+    case unfold(descr) do
+      {:type_variables, bdd} -> var_bdd_any_leaf?(bdd, &gradual?/1)
+      descr -> is_map_key(descr, :dynamic)
+    end
   end
 
   @doc """
@@ -441,6 +725,10 @@ defmodule Module.Types.Descr do
   """
   def only_gradual?(%{dynamic: _} = descr), do: map_size(descr) == 1
   def only_gradual?({_, _, _} = node), do: only_gradual?(unfold(node))
+
+  def only_gradual?({:type_variables, bdd}),
+    do: var_bdd_all_leaves?(bdd, &(empty?(&1) or only_gradual?(&1)))
+
   def only_gradual?(_), do: false
 
   @doc """
@@ -454,6 +742,7 @@ defmodule Module.Types.Descr do
     case descr do
       %{dynamic: dynamic} -> %{dynamic: dynamic}
       {_, _, _} = node -> dynamic(unfold(node))
+      {:type_variables, _} -> polymorphic_map_leaves(descr, &dynamic/1)
       _ -> %{dynamic: descr}
     end
   end
@@ -462,9 +751,19 @@ defmodule Module.Types.Descr do
   defp pop_dynamic(:term), do: {:term, :term}
 
   defp pop_dynamic(descr) do
-    descr = unfold(descr)
-    Map.pop(descr, :dynamic, descr)
+    case unfold(descr) do
+      {:type_variables, _} = descr ->
+        {polymorphic_map_leaves(descr, &elem(pop_dynamic(&1), 0)),
+         polymorphic_map_leaves(descr, &elem(pop_dynamic(&1), 1))}
+
+      descr ->
+        Map.pop(descr, :dynamic, descr)
+    end
   end
+
+  # On each path, the static leaf and the dynamic leaf form one gradual leaf.
+  defp put_dynamic(static, dynamic) when is_polymorphic(static) or is_polymorphic(dynamic),
+    do: polymorphic_operation(static, dynamic, &put_dynamic/2)
 
   defp put_dynamic(:term, _dynamic), do: :term
   defp put_dynamic(static, dynamic) when static == dynamic, do: static
@@ -474,16 +773,19 @@ defmodule Module.Types.Descr do
   defp split_dynamic(:term), do: {:term, :term, false}
   defp split_dynamic({_, _, _} = node), do: {node, node, false}
 
+  defp split_dynamic({:type_variables, _} = descr) do
+    {dynamic, static} = pop_dynamic(descr)
+    {dynamic, static, gradual?(descr)}
+  end
+
   defp split_dynamic(%{dynamic: dynamic} = descr),
     do: {dynamic, Map.delete(descr, :dynamic), true}
 
   defp split_dynamic(descr), do: {descr, descr, false}
 
   @compile {:inline, align_gradual: 2}
+  # The arguments are already unfolded by the callers.
   defp align_gradual(left, right) do
-    left = unfold(left)
-    right = unfold(right)
-
     case {left, right} do
       {%{dynamic: _}, %{dynamic: _}} -> {left, right}
       {%{dynamic: _}, _} -> {left, Map.put(right, :dynamic, right)}
@@ -501,8 +803,15 @@ defmodule Module.Types.Descr do
   def bare_union(other, none) when none == @none, do: other
 
   def bare_union(left, right) do
-    {left, right} = align_gradual(left, right)
-    bare_union_static(left, right)
+    left = unfold(left)
+    right = unfold(right)
+
+    if is_polymorphic(left) or is_polymorphic(right) do
+      polymorphic_operation(left, right, &bare_union/2)
+    else
+      {left, right} = align_gradual(left, right)
+      bare_union_static(left, right)
+    end
   end
 
   @compile {:inline, bare_union_static: 2}
@@ -525,8 +834,15 @@ defmodule Module.Types.Descr do
   def bare_intersection(other, :term), do: other
 
   def bare_intersection(left, right) do
-    {left, right} = align_gradual(left, right)
-    bare_intersection_static(left, right)
+    left = unfold(left)
+    right = unfold(right)
+
+    if is_polymorphic(left) or is_polymorphic(right) do
+      polymorphic_operation(left, right, &bare_intersection/2)
+    else
+      {left, right} = align_gradual(left, right)
+      bare_intersection_static(left, right)
+    end
   end
 
   @compile {:inline, bare_intersection_static: 2}
@@ -557,6 +873,14 @@ defmodule Module.Types.Descr do
     left = if left == :term, do: :term, else: unfold(left)
     right = unfold(right)
 
+    if is_polymorphic(left) or is_polymorphic(right) do
+      polymorphic_operation(left, right, &bare_difference/2)
+    else
+      bare_difference_unfolded(left, right)
+    end
+  end
+
+  defp bare_difference_unfolded(left, right) do
     if gradual?(left) or gradual?(right) do
       {left_dynamic, left_static} = pop_dynamic(left)
       {right_dynamic, right_static} = pop_dynamic(right)
@@ -631,6 +955,7 @@ defmodule Module.Types.Descr do
   def empty?(:term), do: false
   def empty?(%{} = descr), do: memo_drop(empty_seen?(descr, @empty_memo))
   def empty?({_, _, _} = node), do: memo_drop(empty_seen?(node, @empty_memo))
+  def empty?({:type_variables, _} = descr), do: memo_drop(empty_seen?(descr, @empty_memo))
 
   defp memo_check(key, memo, check) do
     case memo do
@@ -666,6 +991,17 @@ defmodule Module.Types.Descr do
 
   defp memo_all([], memo, _fun), do: {true, memo}
 
+  # Emptiness of every leaf of a diagram, threading the memo and stopping at
+  # the first non-empty leaf.
+  defp var_bdd_empty_seen?({:leaf, descr}, memo), do: empty_seen?(descr, memo)
+
+  defp var_bdd_empty_seen?({:node, _variable, positive, negative}, memo) do
+    case var_bdd_empty_seen?(positive, memo) do
+      {true, memo} -> var_bdd_empty_seen?(negative, memo)
+      {false, _memo} = result -> result
+    end
+  end
+
   defp memo_any([head | tail], memo, fun) do
     case fun.(head, memo) do
       {true, _memo} = result -> result
@@ -676,6 +1012,10 @@ defmodule Module.Types.Descr do
   defp memo_any([], memo, _fun), do: {false, memo}
 
   defp empty_seen?(:term, memo), do: {false, memo}
+
+  # A type is empty for every interpretation of its top-level variables
+  # if and only if all of its leaves are empty.
+  defp empty_seen?({:type_variables, bdd}, memo), do: var_bdd_empty_seen?(bdd, memo)
 
   defp empty_seen?({_, _, _} = node, memo) do
     memo_check(node, memo, &empty_seen?(expand_node(node), &1))
@@ -732,6 +1072,7 @@ defmodule Module.Types.Descr do
   end
 
   defp numberize({_, _, _}), do: throw(:term)
+  defp numberize({:type_variables, _} = descr), do: polymorphic_map_leaves(descr, &numberize/1)
   defp numberize(descr), do: numberize_each(descr, [:bitmap, :tuple, :map, :list, :dynamic])
 
   defp numberize_each(descr, [key | keys]) do
@@ -796,6 +1137,7 @@ defmodule Module.Types.Descr do
 
   defp static_singleton?(:term), do: false
   defp static_singleton?({_, _, _}), do: false
+  defp static_singleton?({:type_variables, _}), do: false
   defp static_singleton?(%{fun: _}), do: false
 
   defp static_singleton?(descr),
@@ -861,10 +1203,23 @@ defmodule Module.Types.Descr do
 
     * `:collapse_structs` - do not show struct fields that match
       their default type
+
+    * `:type_variable_names` - a map from variable identities to the
+      names to print. Computed from the type when not given
   """
   def to_quoted(descr, opts \\ []) do
+    {recursive?, opts} =
+      case Keyword.fetch(opts, :type_variable_names) do
+        {:ok, _names} ->
+          {contains_recur?(descr), opts}
+
+        :error ->
+          {recursive?, identities} = scan_to_quoted(descr, {false, %{}})
+          {recursive?, Keyword.put(opts, :type_variable_names, type_variable_names(identities))}
+      end
+
     recur =
-      if contains_recur?(descr),
+      if recursive?,
         do: recursive_to_quoted(%{}),
         else: &non_recursive_to_quoted/2
 
@@ -873,6 +1228,9 @@ defmodule Module.Types.Descr do
 
   defp non_recursive_to_quoted({_, {:list_closure, head, base}, _}, opts),
     do: list_closure_to_quoted(head, base, &non_recursive_to_quoted/2, opts)
+
+  defp non_recursive_to_quoted({:type_variables, _} = descr, opts),
+    do: polymorphic_to_quoted(descr, &non_recursive_to_quoted/2, opts)
 
   defp non_recursive_to_quoted(descr, opts) do
     if term_type?(descr) do
@@ -898,6 +1256,9 @@ defmodule Module.Types.Descr do
 
       :term, _opts ->
         {:term, [], []}
+
+      {:type_variables, _} = descr, opts ->
+        polymorphic_to_quoted(descr, recursive_to_quoted(bound), opts)
 
       descr, opts ->
         # Keep recursive bindings and explicit gradual bounds on the raw path.
@@ -934,6 +1295,30 @@ defmodule Module.Types.Descr do
 
   defp contains_recur?([head | tail]), do: contains_recur?(head) or contains_recur?(tail)
   defp contains_recur?(_term), do: false
+
+  # One walk over the raw term before printing: it finds whether there are
+  # recursive nodes, as `contains_recur?/1` does, and collects the identities
+  # of type variables. Identities are stored literally in diagrams, also in the
+  # equations of recursive nodes, so nothing needs to be unfolded.
+  defp scan_to_quoted({_, {:list_closure, head, base}, _}, acc),
+    do: scan_to_quoted(base, scan_to_quoted(head, acc))
+
+  defp scan_to_quoted({:type_variable, id, name} = identity, {recursive?, identities})
+       when is_integer(id) and is_atom(name),
+       do: {recursive?, Map.put(identities, identity, true)}
+
+  defp scan_to_quoted({key, term, env}, {_recursive?, identities})
+       when is_integer(key) and is_tuple(term) and is_atom(elem(term, 0)) and is_map(env),
+       do: scan_to_quoted(env, scan_to_quoted(term, {true, identities}))
+
+  defp scan_to_quoted(term, acc) when is_map(term),
+    do: :maps.fold(fn k, v, acc -> scan_to_quoted(v, scan_to_quoted(k, acc)) end, acc, term)
+
+  defp scan_to_quoted(term, acc) when is_tuple(term),
+    do: scan_to_quoted(Tuple.to_list(term), acc)
+
+  defp scan_to_quoted([head | tail], acc), do: scan_to_quoted(tail, scan_to_quoted(head, acc))
+  defp scan_to_quoted(_term, acc), do: acc
 
   # Print stored fields directly; combining recursive field types can loop.
   # Keep both parts of types such as integer() or dynamic(term()).
@@ -1113,6 +1498,69 @@ defmodule Module.Types.Descr do
   defp to_quoted(:tuple, bdd, recur, opts), do: tuple_to_quoted(bdd, recur, opts)
   defp to_quoted(:fun, bdd, recur, opts), do: fun_to_quoted(bdd, recur, opts)
 
+  # Each line of the diagram prints as its variable literals and its leaf.
+  defp polymorphic_to_quoted({:type_variables, bdd}, recur, opts) do
+    bdd
+    |> var_bdd_to_dnf()
+    |> Enum.reject(fn {_positive, _negative, descr} -> empty?(descr) end)
+    |> Enum.map(fn {positive, negative, descr} ->
+      variables =
+        Enum.map(positive, &variable_to_quoted(&1, opts)) ++
+          Enum.map(negative, &{:not, [], [variable_to_quoted(&1, opts)]})
+
+      factors = if term_type?(descr), do: variables, else: variables ++ [recur.(descr, opts)]
+
+      case factors do
+        [] -> {:term, [], []}
+        [quoted | quoted_types] -> Enum.reduce(quoted_types, quoted, &{:and, [], [&2, &1]})
+      end
+    end)
+    |> case do
+      [] -> {:none, [], []}
+      [quoted | quoted_types] -> Enum.reduce(quoted_types, quoted, &{:or, [], [&2, &1]})
+    end
+  end
+
+  defp variable_to_quoted(identity, opts) do
+    name = opts |> Keyword.fetch!(:type_variable_names) |> Map.fetch!(identity)
+    {name, [], nil}
+  end
+
+  # Display names are kept when they are unambiguous. Variables that share a
+  # display name are numbered by their position in the type, so printing
+  # creates a bounded set of atoms.
+  defp type_variable_names(identities) do
+    identities = identities |> Map.keys() |> Enum.sort()
+    frequencies = Enum.frequencies_by(identities, &elem(&1, 2))
+
+    {names, _used, _counters} =
+      Enum.reduce(identities, {%{}, %{}, %{}}, fn
+        {:type_variable, _id, display_name} = identity, {names, used, counters} ->
+          string = Atom.to_string(display_name)
+
+          {preferred, counters} =
+            if Map.fetch!(frequencies, display_name) > 1 do
+              count = Map.get(counters, string, 0) + 1
+              {"#{string}__#{count}", Map.put(counters, string, count)}
+            else
+              {string, counters}
+            end
+
+          rendered = unique_type_variable_name(preferred, used, 2)
+
+          {Map.put(names, identity, String.to_atom(rendered)), Map.put(used, rendered, true),
+           counters}
+      end)
+
+    names
+  end
+
+  defp unique_type_variable_name(name, used, suffix) do
+    if is_map_key(used, name),
+      do: unique_type_variable_name("#{name}__#{suffix}", used, suffix + 1),
+      else: name
+  end
+
   defp maybe_negated_term_type_to_quoted(static, recur, opts) do
     if print_as_negated_type?(static) do
       static
@@ -1201,6 +1649,15 @@ defmodule Module.Types.Descr do
   def subtype?(left, right) do
     left = unfold(left)
     right = unfold(right)
+
+    if is_polymorphic(left) or is_polymorphic(right) do
+      var_bdd_all_pairs?(polymorphic_bdd(left), polymorphic_bdd(right), &subtype?/2)
+    else
+      subtype_unfolded?(left, right)
+    end
+  end
+
+  defp subtype_unfolded?(left, right) do
     is_grad_left = gradual?(left)
     is_grad_right = gradual?(right)
 
@@ -1219,6 +1676,10 @@ defmodule Module.Types.Descr do
   end
 
   defp subtype_static?(same, same), do: true
+
+  defp subtype_static?(left, right) when is_polymorphic(left) or is_polymorphic(right),
+    do: var_bdd_all_pairs?(polymorphic_bdd(left), polymorphic_bdd(right), &subtype_static?/2)
+
   defp subtype_static?(left, right), do: empty_difference_subtype?(left, right)
 
   # Internal static subtype helper: unlike subtype?/2, it only checks empty?(left \ right) with the memo.
@@ -1244,7 +1705,11 @@ defmodule Module.Types.Descr do
     left = unfold(left)
     right = unfold(right)
 
-    iterator_empty_difference_subtype?(:maps.next(:maps.iterator(left)), right, memo)
+    if is_polymorphic(left) or is_polymorphic(right) do
+      empty_seen?(bare_difference(left, right), memo)
+    else
+      iterator_empty_difference_subtype?(:maps.next(:maps.iterator(left)), right, memo)
+    end
   end
 
   defp iterator_empty_difference_subtype?({key, v1, iterator}, map, memo) do
@@ -1289,7 +1754,11 @@ defmodule Module.Types.Descr do
     left_upper = left |> upper_bound() |> unfold()
     right_upper = right |> upper_bound() |> unfold()
 
-    not non_disjoint_intersection?(left_upper, right_upper)
+    if is_polymorphic(left_upper) or is_polymorphic(right_upper) do
+      var_bdd_all_pairs?(polymorphic_bdd(left_upper), polymorphic_bdd(right_upper), &disjoint?/2)
+    else
+      not non_disjoint_intersection?(left_upper, right_upper)
+    end
   end
 
   @doc """
@@ -1343,11 +1812,11 @@ defmodule Module.Types.Descr do
 
     cond do
       empty?(left_static) ->
-        dynamic = opt_intersection_static(unfold(left_dynamic), unfold(right_dynamic), %{})
+        dynamic = opt_intersection(left_dynamic, right_dynamic)
         if empty?(dynamic), do: {:error, left}, else: {:ok, dynamic(dynamic)}
 
       subtype_static?(left_static, right_dynamic) ->
-        dynamic = opt_intersection_static(unfold(left_dynamic), unfold(right_dynamic), %{})
+        dynamic = opt_intersection(left_dynamic, right_dynamic)
         {:ok, opt_union(dynamic(dynamic), left_static)}
 
       true ->
@@ -1372,6 +1841,7 @@ defmodule Module.Types.Descr do
 
   def empty_list_type?(%{bitmap: bitmap}) when (bitmap &&& @bit_empty_list) != 0, do: true
   def empty_list_type?({_, _, _} = node), do: empty_list_type?(unfold(node))
+  def empty_list_type?({:type_variables, _} = descr), do: not disjoint?(empty_list(), descr)
   def empty_list_type?(_), do: false
 
   @doc """
@@ -1381,6 +1851,7 @@ defmodule Module.Types.Descr do
   def float_type?(%{dynamic: :term}), do: true
   def float_type?(%{dynamic: %{bitmap: bitmap}}) when (bitmap &&& @bit_float) != 0, do: true
   def float_type?(%{bitmap: bitmap}) when (bitmap &&& @bit_float) != 0, do: true
+  def float_type?({:type_variables, _} = descr), do: float_type?(monomorphic_descr(descr))
   def float_type?({_, _, _} = node), do: float_type?(unfold(node))
   def float_type?(_), do: false
 
@@ -1395,6 +1866,7 @@ defmodule Module.Types.Descr do
 
   def bitstring_type?(%{bitmap: bitmap}) when (bitmap &&& @bit_bitstring) != 0, do: true
   def bitstring_type?({_, _, _} = node), do: bitstring_type?(unfold(node))
+  def bitstring_type?({:type_variables, _} = descr), do: not disjoint?(bitstring(), descr)
   def bitstring_type?(_), do: false
 
   @doc """
@@ -1413,6 +1885,9 @@ defmodule Module.Types.Descr do
   def bitstring_no_binary_type?(%{bitmap: bitmap})
       when (bitmap &&& @bit_bitstring_no_binary) != 0,
       do: true
+
+  def bitstring_no_binary_type?({:type_variables, _} = descr),
+    do: not disjoint?(bitstring_no_binary(), descr)
 
   def bitstring_no_binary_type?({_, _, _} = node),
     do: bitstring_no_binary_type?(unfold(node))
@@ -1476,7 +1951,7 @@ defmodule Module.Types.Descr do
   def booleaness(:term), do: :maybe_both
 
   def booleaness(descr) do
-    descr = upper_bound(descr)
+    descr = descr |> upper_bound() |> monomorphic()
 
     case descr do
       :term ->
@@ -1531,7 +2006,7 @@ defmodule Module.Types.Descr do
   def truthiness(:term), do: :undefined
 
   def truthiness(descr) do
-    descr = upper_bound(descr)
+    descr = descr |> upper_bound() |> monomorphic()
 
     case descr do
       :term ->
@@ -1570,6 +2045,7 @@ defmodule Module.Types.Descr do
   """
   def atom_fetch(:term), do: :error
   def atom_fetch({_, _, _} = node), do: atom_fetch(unfold(node))
+  def atom_fetch({:type_variables, _} = descr), do: atom_fetch(monomorphic_descr(descr))
 
   def atom_fetch(%{} = descr) do
     {static_or_dynamic, static} = pop_dynamic(descr)
@@ -1778,6 +2254,9 @@ defmodule Module.Types.Descr do
   def fun_apply({_, _, _} = node, arguments, static?),
     do: fun_apply(unfold(node), arguments, static?)
 
+  def fun_apply({:type_variables, _} = descr, arguments, static?),
+    do: fun_apply(monomorphic_descr(descr), arguments, static?)
+
   def fun_apply(fun, arguments, static?) do
     case :maps.take(:dynamic, fun) do
       :error ->
@@ -1809,6 +2288,9 @@ defmodule Module.Types.Descr do
   # types may return successfully outside their domain, so only an empty argument
   # or a constrained return type can make the result empty.
   def fun_apply_or_none(:term, [_argument]), do: :badfun
+
+  def fun_apply_or_none({:type_variables, _} = descr, arguments),
+    do: fun_apply_or_none(monomorphic_descr(descr), arguments)
 
   def fun_apply_or_none({_, _, _} = node, arguments),
     do: fun_apply_or_none(unfold(node), arguments)
@@ -2824,6 +3306,7 @@ defmodule Module.Types.Descr do
   """
   def list_of(:term), do: :badproperlist
   def list_of({_, _, _} = node), do: list_of(unfold(node))
+  def list_of({:type_variables, _} = descr), do: list_of(monomorphic_descr(descr))
 
   def list_of(descr) do
     proper = list(term())
@@ -2929,6 +3412,7 @@ defmodule Module.Types.Descr do
   """
   def list_hd(:term), do: :badnonemptylist
   def list_hd({_, _, _} = node), do: list_hd(unfold(node))
+  def list_hd({:type_variables, _} = descr), do: list_hd(monomorphic_descr(descr))
 
   def list_hd(%{} = descr) do
     case :maps.take(:dynamic, descr) do
@@ -2967,6 +3451,7 @@ defmodule Module.Types.Descr do
   """
   def list_tl(:term), do: :badnonemptylist
   def list_tl({_, _, _} = node), do: list_tl(unfold(node))
+  def list_tl({:type_variables, _} = descr), do: list_tl(monomorphic_descr(descr))
 
   def list_tl(descr) do
     case :maps.take(:dynamic, descr) do
@@ -3310,6 +3795,7 @@ defmodule Module.Types.Descr do
   """
   def to_domain_keys(:term), do: @domain_key_types
   def to_domain_keys({_, _, _} = node), do: to_domain_keys(unfold(node))
+  def to_domain_keys({:type_variables, _} = descr), do: to_domain_keys(monomorphic_descr(descr))
 
   def to_domain_keys(%{dynamic: dynamic}), do: to_domain_keys(dynamic)
 
@@ -3748,6 +4234,9 @@ defmodule Module.Types.Descr do
   def map_fetch_key({_, _, _} = node, key),
     do: map_fetch_key(unfold(node), key)
 
+  def map_fetch_key({:type_variables, _} = descr, key),
+    do: map_fetch_key(monomorphic_descr(descr), key)
+
   def map_fetch_key(%{} = descr, key) when is_atom(key) do
     case :maps.take(:dynamic, descr) do
       :error ->
@@ -3960,6 +4449,9 @@ defmodule Module.Types.Descr do
   def map_to_list(:term, _fun), do: :badmap
   def map_to_list({_, _, _} = node, fun), do: map_to_list(unfold(node), fun)
 
+  def map_to_list({:type_variables, _} = descr, fun),
+    do: map_to_list(monomorphic_descr(descr), fun)
+
   def map_to_list(descr, fun) do
     case :maps.take(:dynamic, descr) do
       :error ->
@@ -4111,6 +4603,7 @@ defmodule Module.Types.Descr do
       case type do
         :delete -> {descr, {none(), true}}
         %{dynamic: dynamic} -> {map_gradual(descr), {dynamic, false}}
+        {:type_variables, _} -> map_gradual_value(descr, type)
         _ -> {descr, {type, false}}
       end
 
@@ -4144,10 +4637,17 @@ defmodule Module.Types.Descr do
     map_update_unchecked(descr, split_keys, {{:callback, type_fun}, on_missing}, return_type?)
   end
 
+  defp map_gradual_value(descr, type) do
+    if gradual?(type),
+      do: {map_gradual(descr), {upper_bound(type), false}},
+      else: {descr, {type, false}}
+  end
+
   # A gradual value makes the whole map gradual. If the static part may
   # hold something other than maps, we return term(), which is a badmap.
   defp map_gradual(:term), do: :term
   defp map_gradual({_, _, _} = node), do: map_gradual(unfold(node))
+  defp map_gradual({:type_variables, _} = descr), do: map_gradual(monomorphic_descr(descr))
 
   defp map_gradual(descr) do
     if map_only?(Map.delete(descr, :dynamic)), do: dynamic(descr), else: :term
@@ -4157,6 +4657,9 @@ defmodule Module.Types.Descr do
 
   defp map_update_unchecked({_, _, _} = node, split_keys, operation, return_type?),
     do: map_update_unchecked(unfold(node), split_keys, operation, return_type?)
+
+  defp map_update_unchecked({:type_variables, _} = descr, split_keys, operation, return_type?),
+    do: map_update_unchecked(monomorphic_descr(descr), split_keys, operation, return_type?)
 
   defp map_update_unchecked(descr, split_keys, operation, return_type?) do
     case :maps.take(:dynamic, descr) do
@@ -5026,6 +5529,12 @@ defmodule Module.Types.Descr do
   def map_put_key(:term, key, _) when is_atom(key),
     do: :badmap
 
+  def map_put_key({_, _, _} = node, key, type) when is_atom(key),
+    do: map_put_key(unfold(node), key, type)
+
+  def map_put_key(descr, key, type) when is_atom(key) and is_polymorphic(descr),
+    do: map_put_key(monomorphic_descr(descr), key, type)
+
   def map_put_key(descr, key, type) when is_atom(key),
     do: map_put_shared(descr, {[key], [], nil, [], []}, type)
 
@@ -5041,6 +5550,9 @@ defmodule Module.Types.Descr do
   def map_put({_, _, _} = node, key_descr, type),
     do: map_put(unfold(node), key_descr, type)
 
+  def map_put({:type_variables, _} = descr, key_descr, type),
+    do: map_put(monomorphic_descr(descr), key_descr, type)
+
   def map_put(descr, key_descr, type) do
     map_put_shared(descr, map_split_keys_and_domains(key_descr), type)
   end
@@ -5049,8 +5561,15 @@ defmodule Module.Types.Descr do
   defp map_put_shared(descr, split_keys, type) do
     {descr, type} =
       case type do
-        %{dynamic: dynamic} -> {map_gradual(descr), dynamic}
-        _ -> {descr, type}
+        %{dynamic: dynamic} ->
+          {map_gradual(descr), dynamic}
+
+        {:type_variables, _} ->
+          {descr, {type, false}} = map_gradual_value(descr, type)
+          {descr, type}
+
+        _ ->
+          {descr, type}
       end
 
     case map_update_unchecked(descr, split_keys, {{:constant, {type, false}}, :force}, false) do
@@ -5073,6 +5592,9 @@ defmodule Module.Types.Descr do
 
   def map_get({_, _, _} = node, key_descr),
     do: map_get(unfold(node), key_descr)
+
+  def map_get({:type_variables, _} = descr, key_descr),
+    do: map_get(monomorphic_descr(descr), key_descr)
 
   def map_get(%{} = descr, key_descr) do
     split_keys = map_split_keys_and_domains(key_descr)
@@ -5176,6 +5698,9 @@ defmodule Module.Types.Descr do
 
   # Compute which keys are optional, which ones are required, as well as domain keys
   defp map_split_keys_and_domains(:term), do: map_split_keys_and_domains(unfolded_term())
+
+  defp map_split_keys_and_domains({:type_variables, _} = key_descr),
+    do: map_split_keys_and_domains(monomorphic_descr(key_descr))
 
   defp map_split_keys_and_domains({_, _, _} = node),
     do: map_split_keys_and_domains(unfold(node))
@@ -6329,6 +6854,9 @@ defmodule Module.Types.Descr do
   def tuple_fetch({_, _, _} = node, key),
     do: tuple_fetch(unfold(node), key)
 
+  def tuple_fetch({:type_variables, _} = descr, key),
+    do: tuple_fetch(monomorphic_descr(descr), key)
+
   def tuple_fetch(%{} = descr, key) when is_integer(key) do
     case :maps.take(:dynamic, descr) do
       :error ->
@@ -6568,6 +7096,7 @@ defmodule Module.Types.Descr do
   """
   def tuple_values(:term), do: :badtuple
   def tuple_values({_, _, _} = node), do: tuple_values(unfold(node))
+  def tuple_values({:type_variables, _} = descr), do: tuple_values(monomorphic_descr(descr))
   def tuple_values(descr) when descr == %{}, do: :badtuple
 
   def tuple_values(descr) do
@@ -6615,6 +7144,9 @@ defmodule Module.Types.Descr do
 
   def tuple_delete_at({_, _, _} = node, index),
     do: tuple_delete_at(unfold(node), index)
+
+  def tuple_delete_at({:type_variables, _} = descr, index),
+    do: tuple_delete_at(monomorphic_descr(descr), index)
 
   def tuple_delete_at(descr, index) when is_integer(index) and index >= 0 do
     case :maps.take(:dynamic, descr) do
@@ -6713,12 +7245,15 @@ defmodule Module.Types.Descr do
   def tuple_insert_at({_, _, _} = node, index, type),
     do: tuple_insert_at(unfold(node), index, type)
 
+  def tuple_insert_at({:type_variables, _} = descr, index, type),
+    do: tuple_insert_at(monomorphic_descr(descr), index, type)
+
   def tuple_insert_at(descr, index, type) when is_integer(index) and index >= 0 do
-    case :maps.take(:dynamic, unfold(type)) do
-      :error ->
+    case split_dynamic(unfold(type)) do
+      {_dynamic_type, _static_type, false} ->
         tuple_insert_at_checked(descr, index, type)
 
-      {dynamic_type, static_type} ->
+      {dynamic_type, static_type, true} ->
         case tuple_insert_at_checked(descr, index, dynamic_type) do
           dynamic_result when is_descr(dynamic_result) ->
             dynamic_result = dynamic(dynamic_result)
@@ -7773,7 +8308,8 @@ defmodule Module.Types.Descr do
   @doc """
   Computes the union of two descrs using optimized composite operations.
   """
-  def opt_union(left, right), do: opt_union(left, right, %{})
+  def opt_union(left, right),
+    do: opt_union(left, right, %{}) |> simplify_polymorphic()
 
   defp opt_union(:term, _other, _seen), do: :term
   defp opt_union(_other, :term, _seen), do: :term
@@ -7781,8 +8317,15 @@ defmodule Module.Types.Descr do
   defp opt_union(other, none, _seen) when none == @none, do: other
 
   defp opt_union(left, right, seen) do
-    {left, right} = align_gradual(left, right)
-    opt_union_static(left, right, seen)
+    left = unfold(left)
+    right = unfold(right)
+
+    if is_polymorphic(left) or is_polymorphic(right) do
+      polymorphic_operation(left, right, &opt_union(&1, &2, seen))
+    else
+      {left, right} = align_gradual(left, right)
+      opt_union_static(left, right, seen)
+    end
   end
 
   @compile {:inline, opt_union_static: 3}
@@ -7804,14 +8347,22 @@ defmodule Module.Types.Descr do
   @doc """
   Computes the intersection of two descrs using optimized composite operations.
   """
-  def opt_intersection(left, right), do: opt_intersection(left, right, %{})
+  def opt_intersection(left, right),
+    do: opt_intersection(left, right, %{}) |> simplify_polymorphic()
 
   defp opt_intersection(:term, other, _seen), do: other
   defp opt_intersection(other, :term, _seen), do: other
 
   defp opt_intersection(left, right, seen) do
-    {left, right} = align_gradual(left, right)
-    opt_intersection_static(left, right, seen)
+    left = unfold(left)
+    right = unfold(right)
+
+    if is_polymorphic(left) or is_polymorphic(right) do
+      polymorphic_operation(left, right, &opt_intersection(&1, &2, seen))
+    else
+      {left, right} = align_gradual(left, right)
+      opt_intersection_static(left, right, seen)
+    end
   end
 
   @compile {:inline, opt_intersection_static: 3}
@@ -7834,7 +8385,8 @@ defmodule Module.Types.Descr do
   @doc """
   Computes the difference of two descrs using optimized composite operations.
   """
-  def opt_difference(left, right), do: opt_difference(left, right, %{})
+  def opt_difference(left, right),
+    do: opt_difference(left, right, %{}) |> simplify_polymorphic()
 
   defp opt_difference(_left, :term, _seen), do: @none
   defp opt_difference(left, none, _seen) when none == @none, do: left
@@ -7843,16 +8395,25 @@ defmodule Module.Types.Descr do
     left = if left == :term, do: :term, else: unfold(left)
     right = unfold(right)
 
-    if gradual?(left) or gradual?(right) do
-      {left_dynamic, left_static} = pop_dynamic(left)
-      {right_dynamic, right_static} = pop_dynamic(right)
-      dynamic_part = opt_difference_static(left_dynamic, right_static, seen)
+    cond do
+      is_polymorphic(left) or is_polymorphic(right) ->
+        polymorphic_operation(left, right, &opt_difference(&1, &2, seen))
 
-      opt_difference_static(left_static, right_dynamic, seen)
-      |> put_dynamic(dynamic_part)
-    else
-      opt_difference_static(left, right, seen)
+      gradual?(left) or gradual?(right) ->
+        opt_difference_gradual(left, right, seen)
+
+      true ->
+        opt_difference_static(left, right, seen)
     end
+  end
+
+  defp opt_difference_gradual(left, right, seen) do
+    {left_dynamic, left_static} = pop_dynamic(left)
+    {right_dynamic, right_static} = pop_dynamic(right)
+    dynamic_part = opt_difference_static(left_dynamic, right_static, seen)
+
+    opt_difference_static(left_static, right_dynamic, seen)
+    |> put_dynamic(dynamic_part)
   end
 
   @compile {:inline, opt_difference_static: 3}
