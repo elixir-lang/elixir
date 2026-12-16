@@ -1485,8 +1485,6 @@ defmodule Module.Types.Expr do
   # An assignment reaches the targets if any of the variables it uses is a target or
   # was bound by an assignment which reaches them. The results are cached by version,
   # as the same assignment may be reached from all of the variables it binds.
-  defp reaches_targets(_assignment, :all, _vars, reaches), do: {true, reaches}
-
   defp reaches_targets({version, _match, used}, targets, vars, reaches) do
     case reaches do
       %{^version => reaches?} ->
@@ -1502,6 +1500,32 @@ defmodule Module.Types.Expr do
           end)
 
         {reaches?, Map.put(reaches, version, reaches?)}
+    end
+  end
+
+  # When we don't know which variables are used next (the targets are `:all`), all
+  # variables are targets, except the ones shadowed by a later version with the
+  # same name, which can no longer be used. The latest version of each name we
+  # traverse is also stored in `reaches`. A shadowed variable may still lead to
+  # targets through its own assignment.
+  defp var_reaches_targets(version, :all, vars, reaches) do
+    case vars do
+      %{^version => %{name: name, context: context} = data} ->
+        key = {name, context}
+
+        case reaches do
+          %{^key => latest} when latest > version ->
+            case data do
+              %{assignment: assignment} -> reaches_targets(assignment, :all, vars, reaches)
+              %{} -> {false, reaches}
+            end
+
+          %{} ->
+            {true, Map.put(reaches, key, version)}
+        end
+
+      %{} ->
+        {true, reaches}
     end
   end
 
