@@ -8,6 +8,7 @@ defmodule Mix.Tasks.Compile.ElixirTest do
   use MixTest.Case
 
   import ExUnit.CaptureIO
+  import ExUnit.CaptureLog
   alias Mix.Task.Compiler.Diagnostic
 
   @old_time {{2010, 1, 1}, {0, 0, 0}}
@@ -2474,6 +2475,68 @@ defmodule Mix.Tasks.Compile.ElixirTest do
         assert Mix.Tasks.Compile.Elixir.run([]) == {:ok, []}
         refute File.regular?("_build/dev/lib/sample/consolidated/Elixir.Compile.Protocol.beam")
       end)
+    end
+
+    test "after aborted verification", context do
+      in_tmp(context.test, fn ->
+        Mix.Project.push(MixTest.Case.Sample)
+
+        File.mkdir_p!("lib")
+
+        File.write!("lib/protocol.ex", """
+        defprotocol Compile.Protocol do
+          def foo(a)
+        end
+        """)
+
+        File.write!("lib/impl.ex", """
+        defimpl Compile.Protocol, for: Integer do
+          def foo(a), do: a
+        end
+        """)
+
+        File.write!("lib/verify.ex", """
+        defmodule Compile.Protocol.Verify do
+          @after_verify __MODULE__
+          def __after_verify__(_), do: if(File.exists?("fail"), do: raise("stop"))
+        end
+        """)
+
+        assert_impls = fn impls ->
+          purge_protocol(Compile.Protocol)
+          path = ~c"_build/dev/lib/sample/consolidated/Elixir.Compile.Protocol"
+          {:module, protocol} = :code.load_abs(path)
+          assert protocol.__protocol__(:impls) == {:consolidated, impls}
+        end
+
+        assert {:ok, []} = Mix.Tasks.Compile.Elixir.run([])
+        assert_impls.([Integer])
+
+        # Remove the implementation and abort during verification
+        File.rm!("lib/impl.ex")
+        File.write!("fail", "")
+        File.write!("lib/verify.ex", File.read!("lib/verify.ex") <> "\n# changed\n")
+
+        capture_log(fn ->
+          {pid, ref} = spawn_monitor(fn -> Mix.Tasks.Compile.Elixir.run([]) end)
+          assert_receive {:DOWN, ^ref, _, ^pid, {%RuntimeError{message: "stop"}, _}}
+        end)
+
+        assert File.exists?("_build/dev/lib/sample/.mix/compile.elixir.verify.cp")
+
+        # Restore the implementation, protocols must be consolidated again
+        File.write!("lib/impl.ex", """
+        defimpl Compile.Protocol, for: Integer do
+          def foo(a), do: a
+        end
+        """)
+
+        File.rm!("fail")
+        assert {:ok, []} = Mix.Tasks.Compile.Elixir.run([])
+        assert_impls.([Integer])
+      end)
+    after
+      purge([Compile.Protocol, Compile.Protocol.Integer, Compile.Protocol.Verify])
     end
 
     test "compiles after converting a protocol into a standard module", context do

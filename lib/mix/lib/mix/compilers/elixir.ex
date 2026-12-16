@@ -57,11 +57,18 @@ defmodule Mix.Compilers.Elixir do
     # we need to delete all modules that we wrote to disk.
     # In the future, we may want to make it so we only run
     # the verification again.
-    with {:ok, modules} <- parse_checkpoint(:verify, manifest) do
-      for module <- modules do
-        File.rm(Path.join(dest, Atom.to_string(module) <> ".beam"))
+    aborted_verification? =
+      case parse_checkpoint(:verify, manifest) do
+        {:ok, modules} ->
+          for module <- modules do
+            File.rm(Path.join(dest, Atom.to_string(module) <> ".beam"))
+          end
+
+          true
+
+        _ ->
+          false
       end
-    end
 
     # Prepend ourselves early because of __mix_recompile__? checks
     # and also that, in case of nothing compiled, we already need
@@ -198,7 +205,9 @@ defmodule Mix.Compilers.Elixir do
       if Mix.Project.umbrella?() or Mix.Project.config()[:build_path] do
         :off
       else
-        Mix.Compilers.Protocol.status(config_changed?, opts)
+        # Protocols are consolidated before verification but the manifest
+        # is only written after, so we must force consolidation if aborted
+        Mix.Compilers.Protocol.status(config_changed? or aborted_verification?, opts)
       end
 
     consolidate? =
