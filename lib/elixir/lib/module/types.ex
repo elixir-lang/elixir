@@ -696,7 +696,8 @@ defmodule Module.Types do
       mode: mode,
       # The function for handling local calls
       local_handler: handler,
-      # Reverse arrow handling (nil | :cache | :except_none | :include_none)
+      # Reverse arrow handling (nil | :cache | {:except_none, changed} | :include_none),
+      # where changed is nil or, when replaying assignments, the variables which changed
       reverse_arrow: nil
     }
   end
