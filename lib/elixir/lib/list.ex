@@ -568,14 +568,18 @@ defmodule List do
   defp keysort_fun(:desc, position),
     do: &(:erlang.element(position, &1) >= :erlang.element(position, &2))
 
-  defp keysort_fun(module, position) when is_atom(module),
-    do: &(module.compare(:erlang.element(position, &1), :erlang.element(position, &2)) != :gt)
-
   defp keysort_fun({:asc, module}, position) when is_atom(module),
-    do: &(module.compare(:erlang.element(position, &1), :erlang.element(position, &2)) != :gt)
+    do: keysort_fun(module, position)
 
-  defp keysort_fun({:desc, module}, position) when is_atom(module),
-    do: &(module.compare(:erlang.element(position, &1), :erlang.element(position, &2)) != :lt)
+  defp keysort_fun({:desc, module}, position) when is_atom(module) do
+    compare = &module.compare/2
+    &(compare.(:erlang.element(position, &1), :erlang.element(position, &2)) != :lt)
+  end
+
+  defp keysort_fun(module, position) when is_atom(module) do
+    compare = &module.compare/2
+    &(compare.(:erlang.element(position, &1), :erlang.element(position, &2)) != :gt)
+  end
 
   @doc """
   Receives a `list` of tuples and replaces the element

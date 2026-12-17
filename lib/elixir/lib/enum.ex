@@ -1932,7 +1932,11 @@ defmodule Enum do
   end
 
   defp max_sort_fun(sorter) when is_function(sorter, 2), do: sorter
-  defp max_sort_fun(module) when is_atom(module), do: &(module.compare(&1, &2) != :lt)
+
+  defp max_sort_fun(module) when is_atom(module) do
+    compare = &module.compare/2
+    &(compare.(&1, &2) != :lt)
+  end
 
   @doc false
   @spec max_by(
@@ -2117,7 +2121,11 @@ defmodule Enum do
   end
 
   defp min_sort_fun(sorter) when is_function(sorter, 2), do: sorter
-  defp min_sort_fun(module) when is_atom(module), do: &(module.compare(&1, &2) != :gt)
+
+  defp min_sort_fun(module) when is_atom(module) do
+    compare = &module.compare/2
+    &(compare.(&1, &2) != :gt)
+  end
 
   @doc false
   @spec min_by(
@@ -2401,7 +2409,10 @@ defmodule Enum do
     end
   end
 
-  defp min_max_sort_fun(module) when is_atom(module), do: &(module.compare(&1, &2) == :lt)
+  defp min_max_sort_fun(module) when is_atom(module) do
+    compare = &module.compare/2
+    &(compare.(&1, &2) == :lt)
+  end
 
   defp min_max_list([h | t]), do: min_max_list(t, h, h)
 
@@ -3349,9 +3360,17 @@ defmodule Enum do
   defp to_sort_fun(sorter) when is_function(sorter, 2), do: sorter
   defp to_sort_fun(:asc), do: &<=/2
   defp to_sort_fun(:desc), do: &>=/2
-  defp to_sort_fun(module) when is_atom(module), do: &(module.compare(&1, &2) != :gt)
-  defp to_sort_fun({:asc, module}) when is_atom(module), do: &(module.compare(&1, &2) != :gt)
-  defp to_sort_fun({:desc, module}) when is_atom(module), do: &(module.compare(&1, &2) != :lt)
+  defp to_sort_fun({:asc, module}) when is_atom(module), do: to_sort_fun(module)
+
+  defp to_sort_fun({:desc, module}) when is_atom(module) do
+    compare = &module.compare/2
+    &(compare.(&1, &2) != :lt)
+  end
+
+  defp to_sort_fun(module) when is_atom(module) do
+    compare = &module.compare/2
+    &(compare.(&1, &2) != :gt)
+  end
 
   @doc """
   Sorts the mapped results of the `enumerable` according to the provided `sorter`
