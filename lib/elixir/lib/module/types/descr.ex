@@ -7931,10 +7931,19 @@ defmodule Module.Types.Descr do
             bdd2
 
           list_terminal_only?(base1) and list_terminal_only?(base2) ->
-            head = opt_intersection(head1, head2, seen)
-            base = opt_intersection(base1, base2, seen)
+            # Recursive element types may lead back to the same pair of lists.
+            case opt_bdd_seen(seen, :list_homogeneous_intersection, bdd1, bdd2) do
+              :seen ->
+                list_intersection(bdd1, bdd2)
 
-            if empty?(head) or empty?(base), do: :bdd_bot, else: list_descr_bdd(head, base)
+              {:ok, seen} ->
+                head = opt_intersection(head1, head2, seen)
+                base = opt_intersection(base1, base2, seen)
+
+                if empty?(head) or empty?(base),
+                  do: :bdd_bot,
+                  else: list_descr_bdd(head, base)
+            end
 
           true ->
             opt_list_products_intersection(bdd1, bdd2, seen)

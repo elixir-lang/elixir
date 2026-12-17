@@ -351,6 +351,24 @@ defmodule Module.Types.DescrTest do
       assert union == opt_union(tuple([atom(), float()]), tuple([number(), binary()]))
       assert equal?(union, bare_union(tuple([atom(), float()]), tuple([number(), binary()])))
     end
+
+    test "optimizations (recursive lists)" do
+      # Intersecting the elements of homogeneous lists leads back to the same lists
+      nested = fn base -> recursive(:t, %{t: {:or, base, {:list, {:var, :t}}}}) end
+
+      chardata =
+        recursive(:t, %{
+          t: {:or, binary(), {:list, {:or, integer(), {:or, binary(), {:var, :t}}}}}
+        })
+
+      for {left, right} <- [
+            {nested.(atom()), nested.(integer())},
+            {nested.(atom()), nested.(fun())},
+            {chardata, nested.(atom())}
+          ] do
+        assert equal?(opt_intersection(left, right), bare_intersection(left, right))
+      end
+    end
   end
 
   describe "map fields" do
