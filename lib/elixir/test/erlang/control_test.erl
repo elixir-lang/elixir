@@ -16,6 +16,12 @@ cond_line_test() ->
      {clause, 3, _, _, _}]
   } = to_erl("cond do\n  1 -> :ok\n  2 -> :ok\nend").
 
+with_else_line_test() ->
+  {block, _, [
+    {match, _, _, {'fun', _, {clauses, [{clause, 4, _, [], [{atom, 4, 'else'}]}]}}},
+    _
+  ]} = to_erl("with :ok <- :foo do\n  :do\nelse\n  _ -> :else\nend").
+
 float_match_test() ->
   {'case', _, _,
     [{clause, _, [{op, _, '+', {float, _, +0.0}}], [], [{atom, _, pos}]},
