@@ -391,6 +391,10 @@ defmodule CodeFragmentTest do
       assert CF.cursor_context("~R/") == :none
       assert CF.cursor_context("~R<") == :none
 
+      assert CF.cursor_context("~MD") == {:sigil, ~c"MD"}
+      assert CF.cursor_context("~MD/") == :none
+      assert CF.cursor_context("~MD<") == :none
+
       assert CF.cursor_context("Foo.~") == :none
       assert CF.cursor_context("Foo.~ ") == :none
     end
@@ -1170,6 +1174,26 @@ defmodule CodeFragmentTest do
              }
 
       assert CF.surround_context("~R<foo>", {1, 3}) == :none
+
+      assert CF.surround_context("~MD|foo|", {1, 1}) == %{
+               begin: {1, 1},
+               context: {:sigil, ~c"MD"},
+               end: {1, 4}
+             }
+
+      assert CF.surround_context("~MD|foo|", {1, 2}) == %{
+               begin: {1, 1},
+               context: {:sigil, ~c"MD"},
+               end: {1, 4}
+             }
+
+      assert CF.surround_context("~MD|foo|", {1, 3}) == %{
+               begin: {1, 1},
+               context: {:sigil, ~c"MD"},
+               end: {1, 4}
+             }
+
+      assert CF.surround_context("~MD|foo|", {1, 4}) == :none
     end
 
     test "dot operator" do
