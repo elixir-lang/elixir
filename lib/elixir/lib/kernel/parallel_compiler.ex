@@ -883,9 +883,11 @@ defmodule Kernel.ParallelCompiler do
         spawn_workers(queue, spawned, waiting, files, result, warnings, errors, state)
 
       :threshold_check ->
+        waiting_files = Map.new(waiting, fn {_pid, %{file_pid: file_pid}} -> {file_pid, true} end)
+
         files =
           for data <- files do
-            if data.warned or Map.has_key?(waiting, data.pid) do
+            if data.warned or is_map_key(waiting_files, data.pid) do
               data
             else
               data = update_timing(data, :compiling)
