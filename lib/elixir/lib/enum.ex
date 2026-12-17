@@ -4060,6 +4060,60 @@ defmodule Enum do
   end
 
   @doc """
+  Sorts the `enumerable` and removes duplicate elements.
+
+  It is equivalent to sorting the enumerable and then removing all
+  elements that compare equal to their predecessor, but it is more
+  efficient. When multiple elements compare equal, the first occurrence
+  is kept.
+
+  `sorter` may be `:asc` (the default) or `:desc`, which sort according
+  to Erlang's term ordering, or a module, or a `{:asc | :desc, module}`
+  tuple, which sort according to `module.compare/2`. See `sort/2` for
+  more information on sorting with modules.
+
+  Note that, unlike `uniq/1`, elements are compared according to the
+  sorter. `:asc` and `:desc` use `==/2`, which means `1` and `1.0` are
+  considered duplicates. When a module is given, two elements are
+  duplicates if `module.compare/2` returns `:eq`.
+
+  ## Examples
+
+      iex> Enum.usort([3, 1, 2, 3, 1])
+      [1, 2, 3]
+
+      iex> Enum.usort([3, 1, 2, 3, 1], :desc)
+      [3, 2, 1]
+
+      iex> Enum.usort([1, 1.0, 2.0, 2])
+      [1, 2.0]
+
+      iex> dates = [~D[2019-01-01], ~D[2020-03-02], ~D[2019-01-01]]
+      iex> Enum.usort(dates, Date)
+      [~D[2019-01-01], ~D[2020-03-02]]
+      iex> Enum.usort(dates, {:desc, Date})
+      [~D[2020-03-02], ~D[2019-01-01]]
+
+  """
+  @doc since: "1.22.0"
+  @spec usort(t, :asc | :desc | module() | {:asc | :desc, module()}) :: list
+  def usort(enumerable, sorter \\ :asc)
+
+  def usort(enumerable, :asc), do: enumerable |> to_list() |> :lists.usort()
+
+  def usort(enumerable, :desc),
+    do: enumerable |> to_list() |> :lists.usort() |> :lists.reverse()
+
+  def usort(enumerable, {:asc, module}) when is_atom(module),
+    do: usort_compare(enumerable, &module.compare/2)
+
+  def usort(enumerable, {:desc, module}) when is_atom(module),
+    do: usort_compare(enumerable, &module.compare/2) |> :lists.reverse()
+
+  def usort(enumerable, module) when is_atom(module),
+    do: usort_compare(enumerable, &module.compare/2)
+
+  @doc """
   Returns the `enumerable` with each element wrapped in a tuple
   alongside its index or according to a given function.
 
@@ -5018,6 +5072,141 @@ defmodule Enum do
   end
 
   defp sort_merge2(h1, t1, [], m, _fun, _bool), do: :lists.reverse(t1, [h1 | m])
+
+  ## usort
+  #
+  # A port of `:lists.usort/2` as a reducer that uses a compare function,
+  # so equality is found with a single call. `{:usplit, y, x, r, rs}`,
+  # `{:upivot, y, x, r, rs, s}` and `{:udesc, y, r}` correspond to
+  # `ufsplit_1`, `ufsplit_1_1` and `ufsplit_2` respectively.
+
+  defp usort_compare(enumerable, compare) do
+    reduce(enumerable, [], &usort_reducer(&1, &2, compare))
+    |> usort_terminator(compare)
+  end
+
+  defp usort_reducer(z, {:usplit, y, x, r, rs} = acc, compare) do
+    case compare.(y, z) do
+      :lt ->
+        {:usplit, z, y, [x | r], rs}
+
+      :eq ->
+        acc
+
+      :gt ->
+        case compare.(x, z) do
+          :lt -> {:usplit, y, z, [x | r], rs}
+          :eq -> acc
+          :gt when r == [] -> {:usplit, y, x, [z], rs}
+          :gt -> {:upivot, y, x, r, rs, z}
+        end
+    end
+  end
+
+  defp usort_reducer(z, {:upivot, y, x, r, rs, s} = acc, compare) do
+    case compare.(y, z) do
+      :lt ->
+        {:upivot, z, y, [x | r], rs, s}
+
+      :eq ->
+        acc
+
+      :gt ->
+        case compare.(x, z) do
+          :lt ->
+            {:upivot, y, z, [x | r], rs, s}
+
+          :eq ->
+            acc
+
+          :gt ->
+            case compare.(s, z) do
+              :lt -> {:usplit, z, s, [], [[y, x | r] | rs]}
+              :eq -> acc
+              :gt -> {:usplit, s, z, [], [[y, x | r] | rs]}
+            end
+        end
+    end
+  end
+
+  defp usort_reducer(z, {:udesc, y, r} = acc, compare) do
+    case compare.(y, z) do
+      :gt -> {:udesc, z, [y | r]}
+      :eq -> acc
+      :lt -> {:usplit, z, y, [], [:lists.reverse(r)]}
+    end
+  end
+
+  defp usort_reducer(y, [x] = acc, compare) do
+    case compare.(x, y) do
+      :gt -> {:udesc, y, acc}
+      :eq -> acc
+      :lt -> {:usplit, y, x, [], []}
+    end
+  end
+
+  defp usort_reducer(x, [], _compare) do
+    [x]
+  end
+
+  defp usort_terminator({:usplit, y, x, r, rs}, compare) do
+    reverse_usort_merge([[y, x | r] | rs], [], compare)
+  end
+
+  defp usort_terminator({:upivot, y, x, r, rs, s}, compare) do
+    reverse_usort_merge([[s], [y, x | r] | rs], [], compare)
+  end
+
+  defp usort_terminator({:udesc, y, r}, _compare) do
+    [y | r]
+  end
+
+  defp usort_terminator(acc, _compare) do
+    acc
+  end
+
+  # Merges pairs of ascending lists into descending lists.
+  defp usort_merge([t1, t2 | l], acc, compare),
+    do: usort_merge(l, [usort_merge_asc(t1, t2, [], compare) | acc], compare)
+
+  defp usort_merge([l], [], _compare), do: l
+
+  defp usort_merge([l], acc, compare),
+    do: reverse_usort_merge([:lists.reverse(l) | acc], [], compare)
+
+  defp usort_merge([], acc, compare), do: reverse_usort_merge(acc, [], compare)
+
+  # Merges pairs of descending lists into ascending lists.
+  defp reverse_usort_merge([t2, t1 | l], acc, compare),
+    do: reverse_usort_merge(l, [usort_merge_desc(t1, t2, [], compare) | acc], compare)
+
+  defp reverse_usort_merge([l], acc, compare),
+    do: usort_merge([:lists.reverse(l) | acc], [], compare)
+
+  defp reverse_usort_merge([], acc, compare), do: usort_merge(acc, [], compare)
+
+  # On equality, the element from the first list is kept.
+  defp usort_merge_asc([h1 | t1] = l1, [h2 | t2] = l2, acc, compare) do
+    case compare.(h1, h2) do
+      :lt -> usort_merge_asc(t1, l2, [h1 | acc], compare)
+      :eq -> usort_merge_asc(t1, t2, [h1 | acc], compare)
+      :gt -> usort_merge_asc(l1, t2, [h2 | acc], compare)
+    end
+  end
+
+  defp usort_merge_asc([], l2, acc, _compare), do: :lists.reverse(l2, acc)
+  defp usort_merge_asc(l1, [], acc, _compare), do: :lists.reverse(l1, acc)
+
+  defp usort_merge_desc([h1 | t1] = l1, [h2 | t2] = l2, acc, compare) do
+    case compare.(h1, h2) do
+      :gt -> usort_merge_desc(t1, l2, [h1 | acc], compare)
+      :eq -> usort_merge_desc(t1, t2, [h1 | acc], compare)
+      :lt -> usort_merge_desc(l1, t2, [h2 | acc], compare)
+    end
+  end
+
+  defp usort_merge_desc([], l2, acc, _compare), do: :lists.reverse(l2, acc)
+  defp usort_merge_desc(l1, [], acc, _compare), do: :lists.reverse(l1, acc)
 
   ## split
 

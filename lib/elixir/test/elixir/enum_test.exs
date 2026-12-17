@@ -1647,6 +1647,58 @@ defmodule EnumTest do
     assert_raise FunctionClauseError, fn -> Enum.unzip([1, 2, 3]) end
   end
 
+  test "usort/1" do
+    assert Enum.usort([]) == []
+    assert Enum.usort([1]) == [1]
+    assert Enum.usort([3, 1, 2, 3, 1]) == [1, 2, 3]
+    assert Enum.usort([1, 1.0, 2.0, 2]) == [1, 2.0]
+    assert Enum.usort(Stream.map([3, 1, 2, 3, 1], & &1)) == [1, 2, 3]
+  end
+
+  test "usort/2" do
+    assert Enum.usort([3, 1, 2, 3, 1], :asc) == [1, 2, 3]
+    assert Enum.usort([3, 1, 2, 3, 1], :desc) == [3, 2, 1]
+    assert Enum.usort([1, 1.0, 2.0, 2], :desc) == [2.0, 1]
+    assert Enum.usort(Stream.map([1, 1.0, 2.0, 2], & &1), :desc) == [2.0, 1]
+
+    assert_raise FunctionClauseError, fn -> Enum.usort([1, 2], &(&1 <= &2)) end
+  end
+
+  defmodule FirstElement do
+    def compare({a, _}, {b, _}) when a < b, do: :lt
+    def compare({a, _}, {b, _}) when a > b, do: :gt
+    def compare(_, _), do: :eq
+  end
+
+  test "usort/2 with module" do
+    dates = [~D[2020-01-01], ~D[2018-01-01], ~D[2020-01-01]]
+    assert Enum.usort(dates, Date) == [~D[2018-01-01], ~D[2020-01-01]]
+    assert Enum.usort(dates, {:asc, Date}) == [~D[2018-01-01], ~D[2020-01-01]]
+    assert Enum.usort(dates, {:desc, Date}) == [~D[2020-01-01], ~D[2018-01-01]]
+
+    stream = Stream.map(dates, & &1)
+    assert Enum.usort(stream, Date) == [~D[2018-01-01], ~D[2020-01-01]]
+    assert Enum.usort(stream, {:desc, Date}) == [~D[2020-01-01], ~D[2018-01-01]]
+
+    # The first of the equal elements is kept
+    list = [{2, :a}, {1, :b}, {2, :c}, {1, :d}]
+    assert Enum.usort(list, FirstElement) == [{1, :b}, {2, :a}]
+    assert Enum.usort(list, {:desc, FirstElement}) == [{2, :a}, {1, :b}]
+
+    # Compare against :lists.usort/2, including which of the equal elements is kept
+    fun = &(FirstElement.compare(&1, &2) != :gt)
+
+    for length <- 0..50, _ <- 1..20 do
+      list = for i <- 1..length//1, do: {:rand.uniform(div(length, 2) + 1), i}
+      assert Enum.usort(list, FirstElement) == :lists.usort(fun, list)
+    end
+
+    for list <- [Enum.to_list(1..100), Enum.to_list(100..1//-1)] do
+      list = Enum.flat_map(list, &[{&1, :first}, {&1, :second}])
+      assert Enum.usort(list, FirstElement) == :lists.usort(fun, list)
+    end
+  end
+
   test "with_index/2" do
     assert Enum.with_index([]) == []
     assert Enum.with_index([1, 2, 3]) == [{1, 0}, {2, 1}, {3, 2}]
@@ -2487,6 +2539,11 @@ defmodule EnumTest.Range do
     assert Enum.sort_by(3..1//-1, & &1) == [1, 2, 3]
     assert Enum.sort_by(3..1//-1, & &1, :asc) == [1, 2, 3]
     assert Enum.sort_by(3..1//-1, & &1, :desc) == [3, 2, 1]
+  end
+
+  test "usort/2" do
+    assert Enum.usort(3..1//-1) == [1, 2, 3]
+    assert Enum.usort(1..3, :desc) == [3, 2, 1]
   end
 
   test "split/2" do
