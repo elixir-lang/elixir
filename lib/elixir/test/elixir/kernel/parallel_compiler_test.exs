@@ -63,6 +63,37 @@ defmodule Kernel.ParallelCompilerTest do
       purge([HelloWorld])
     end
 
+    test "does not consider time waiting from a child process as compiling" do
+      [waiter, struct] =
+        write_tmp(
+          "long_compilation_waiting",
+          waiter: """
+          defmodule LongCompilationWaiter do
+            def fun(%LongCompilationStruct{}), do: :ok
+          end
+          """,
+          struct: """
+          defmodule LongCompilationStruct do
+            receive do: (:release -> :ok)
+            defstruct []
+          end
+          """
+        )
+
+      each_long_compilation = fn file, pid ->
+        send(self(), {:long_compilation, file})
+        send(pid, :release)
+      end
+
+      opts = [long_compilation_threshold: 1, each_long_compilation: each_long_compilation]
+      assert {:ok, modules, @no_warnings} = compile([waiter, struct], opts)
+      assert Enum.sort(modules) == [LongCompilationStruct, LongCompilationWaiter]
+      assert_received {:long_compilation, ^struct}
+      refute_received {:long_compilation, ^waiter}
+    after
+      purge([LongCompilationWaiter, LongCompilationStruct])
+    end
+
     test "immediately loads modules when not writing them to disk" do
       fixtures =
         write_tmp(
