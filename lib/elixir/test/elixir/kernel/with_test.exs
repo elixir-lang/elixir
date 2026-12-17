@@ -148,6 +148,35 @@ defmodule Kernel.WithTest do
     end
   end
 
+  test "else with a single clause keeps the clause line" do
+    [{module, binary}] =
+      Code.compile_string("""
+      defmodule Kernel.WithTest.ElseLine do
+        def run(x) do
+          with {:ok, y} <- x do
+            y
+          else
+            _ -> :else_body
+          end
+        end
+      end
+      """)
+
+    {:ok, {_, [debug_info: {:debug_info_v1, backend, data}]}} =
+      :beam_lib.chunks(binary, [:debug_info])
+
+    {:ok, forms} = backend.debug_info(:erlang_v1, module, data, [])
+    assert atom_lines(forms, :else_body) == [6]
+  after
+    :code.purge(Kernel.WithTest.ElseLine)
+    :code.delete(Kernel.WithTest.ElseLine)
+  end
+
+  defp atom_lines({:atom, anno, atom}, atom), do: [:erl_anno.line(anno)]
+  defp atom_lines(tuple, atom) when is_tuple(tuple), do: atom_lines(Tuple.to_list(tuple), atom)
+  defp atom_lines(list, atom) when is_list(list), do: Enum.flat_map(list, &atom_lines(&1, atom))
+  defp atom_lines(_other, _atom), do: []
+
   defp four() do
     Process.get(:unused, 4)
   end

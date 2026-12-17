@@ -422,8 +422,8 @@ translate_with_else(Meta, [], S) ->
   Var = {var, Ann, VarName},
   Generated = erl_anno:set_generated(true, Ann),
   {{clause, Generated, [Var], [], [Var]}, nil, SC};
-translate_with_else(Meta, [{'else', [{'->', _, [[{Var, VarMeta, Kind}], Clause]}]}], S) when is_atom(Var), is_atom(Kind) ->
-  Ann = ?ann(Meta),
+translate_with_else(Meta, [{'else', [{'->', ClauseMeta, [[{Var, VarMeta, Kind}], Clause]}]}], S) when is_atom(Var), is_atom(Kind) ->
+  Ann = ?ann(ClauseMeta),
   {ElseVarErl, SV} = elixir_erl_var:translate(VarMeta, Var, Kind, S#elixir_erl{context=match}),
   {TranslatedClause, SC} = translate(Clause, Ann, SV#elixir_erl{context=nil}),
   Clauses = [{clause, Ann, [ElseVarErl], [], [TranslatedClause]}],
