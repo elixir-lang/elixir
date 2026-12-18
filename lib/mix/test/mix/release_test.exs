@@ -189,30 +189,23 @@ defmodule Mix.ReleaseTest do
       end)
     end
 
-    test "uses the latest version of an app if it is not locked", context do
+    test "orders OTP versions numerically", context do
       in_tmp(context.test, fn ->
-        test_erts_dir = Path.join(File.cwd!(), "erts-#{@erts_version}")
-        test_libs_dir = Path.join(File.cwd!(), "lib")
-        libs_dir = Path.join(:code.root_dir(), "lib")
-        libs = File.ls!(libs_dir)
+        erts_path = Path.expand("erts-#{@erts_version}")
+        File.mkdir_p!(erts_path)
 
-        File.cp_r!(@erts_source, test_erts_dir)
+        for version <- ["9.2.4", "10.4.2", "10.4.10", "10.4.10.1"] do
+          ebin = Path.join(["lib", "kernel-#{version}", "ebin"])
+          File.mkdir_p!(ebin)
 
-        for lib <- libs,
-            source_file <- Path.wildcard(Path.join([libs_dir, lib, "ebin", "*.app"])) do
-          target_dir = Path.join([test_libs_dir, lib, "ebin"])
-          target_file = Path.join(target_dir, Path.basename(source_file))
-
-          File.mkdir_p!(target_dir)
-          File.cp!(source_file, target_file)
+          File.write!(
+            Path.join(ebin, "kernel.app"),
+            "{application,kernel,[{vsn,\"#{version}\"},{modules,[]},{applications,[]}]}."
+          )
         end
 
-        File.mkdir_p!(Path.join("lib", "compiler-1.0"))
-
-        release = from_config!(nil, config(releases: [demo: [include_erts: test_erts_dir]]), [])
-
-        assert Path.dirname(release.applications.compiler[:path]) == test_libs_dir
-        assert release.applications.compiler[:vsn] != "1.0"
+        release = from_config!(nil, config(), include_erts: erts_path)
+        assert release.applications.kernel[:vsn] == ~c"10.4.10.1"
       end)
     end
 
