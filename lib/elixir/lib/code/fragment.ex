@@ -447,6 +447,15 @@ defmodule Code.Fragment do
     {:sigil, [letter], count + 1}
   end
 
+  defp rest_identifier([?~ | rest], count, acc)
+       when rest == [] or hd(rest) not in @tilde_op_prefix do
+    if Enum.all?(acc, &(&1 in ?A..?Z)) do
+      {:sigil, acc, count + 1}
+    else
+      tokenize_identifier(rest, count, acc)
+    end
+  end
+
   defp rest_identifier([?: | rest], count, acc) when rest == [] or hd(rest) != ?: do
     case String.Tokenizer.tokenize(acc) do
       {_, _, [], _, _, _} -> {:unquoted_atom, acc, count + 1}
@@ -607,6 +616,12 @@ defmodule Code.Fragment do
           match?([?. | rest] when rest == [] or hd(rest) != ?., rest) ->
             dot(tl(rest), dot_count + 1, acc)
 
+          # If we are opening a multi-letter sigil, ignore the operator.
+          match?([op] when op in ~c"<|/", acc) and
+            match?([letter | _] when letter in ?A..?Z, rest) and
+              opening_sigil?(tl(rest)) ->
+            {:none, 0}
+
           true ->
             {{:operator, acc}, count}
         end
@@ -615,6 +630,10 @@ defmodule Code.Fragment do
         {:none, 0}
     end
   end
+
+  defp opening_sigil?([h | rest]) when h in ?A..?Z, do: opening_sigil?(rest)
+  defp opening_sigil?([?~ | rest]) when rest == [] or hd(rest) not in @tilde_op_prefix, do: true
+  defp opening_sigil?(_), do: false
 
   @doc """
   Receives a string and returns the surround context.
@@ -864,8 +883,18 @@ defmodule Code.Fragment do
           {{:operator, acc}, offset} ->
             build_surround({:operator, acc}, reversed, line, offset)
 
-          {{:sigil, ~c""}, offset} when hd(rest) in ?A..?Z or hd(rest) in ?a..?z ->
+          {{:sigil, ~c""}, offset} when hd(rest) in ?a..?z ->
             build_surround({:sigil, [hd(rest)]}, [hd(rest) | reversed], line, offset + 1)
+
+          {{:sigil, ~c""}, offset} when hd(rest) in ?A..?Z ->
+            name = Enum.take_while(rest, &(&1 in ?A..?Z))
+
+            build_surround(
+              {:sigil, name},
+              :lists.reverse(name, reversed),
+              line,
+              offset + length(name)
+            )
 
           {{:dot, _, [_ | _]} = dot, offset} ->
             build_surround(dot, reversed, line, offset)
