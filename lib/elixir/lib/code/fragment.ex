@@ -257,6 +257,7 @@ defmodule Code.Fragment do
   @space ~c"\t\s"
   @trailing_identifier ~c"?!"
   @tilde_op_prefix ~c"<=~"
+  @sigil_delimiters ~c"/<\"'[({|"
 
   @non_identifier @trailing_identifier ++
                     @operators ++ @starting_punctuation ++ @closing_punctuation ++ @space ++ [?.]
@@ -441,15 +442,9 @@ defmodule Code.Fragment do
     end
   end
 
-  defp rest_identifier([?~ | rest], count, [letter])
-       when (letter in ?A..?Z or letter in ?a..?z) and
-              (rest == [] or hd(rest) not in @tilde_op_prefix) do
-    {:sigil, [letter], count + 1}
-  end
-
-  defp rest_identifier([?~ | rest], count, acc)
-       when rest == [] or hd(rest) not in @tilde_op_prefix do
-    if Enum.all?(acc, &(&1 in ?A..?Z)) do
+  defp rest_identifier([?~ | tail] = rest, count, acc)
+       when tail == [] or hd(tail) not in @tilde_op_prefix do
+    if sigil_name?(acc) do
       {:sigil, acc, count + 1}
     else
       tokenize_identifier(rest, count, acc)
@@ -580,13 +575,6 @@ defmodule Code.Fragment do
     operator(rest, count + 1, [h | acc], call_op?)
   end
 
-  # If we are opening a sigil, ignore the operator.
-  defp operator([letter, ?~ | rest], _count, [op], _call_op?)
-       when op in ~c"<|/" and (letter in ?A..?Z or letter in ?a..?z) and
-              (rest == [] or hd(rest) not in @tilde_op_prefix) do
-    {:none, 0}
-  end
-
   defp operator(rest, count, ~c"~", call_op?) do
     {rest, _} = strip_spaces(rest, count)
 
@@ -607,19 +595,17 @@ defmodule Code.Fragment do
         {{:unquoted_atom, tl(acc)}, count}
 
       {:ok, _, _, _, [{_, _, op}], []} ->
-        {rest, dot_count} = strip_spaces(rest, count)
+        {stripped, dot_count} = strip_spaces(rest, count)
 
         cond do
           Code.Identifier.unary_op(op) == :error and Code.Identifier.binary_op(op) == :error ->
             {:none, 0}
 
-          match?([?. | rest] when rest == [] or hd(rest) != ?., rest) ->
-            dot(tl(rest), dot_count + 1, acc)
+          match?([?. | rest] when rest == [] or hd(rest) != ?., stripped) ->
+            dot(tl(stripped), dot_count + 1, acc)
 
-          # If we are opening a multi-letter sigil, ignore the operator.
-          match?([op] when op in ~c"<|/", acc) and
-            match?([letter | _] when letter in ?A..?Z, rest) and
-              opening_sigil?(tl(rest)) ->
+          # If we are opening a sigil, ignore the operator.
+          acc in [~c"<", ~c"|", ~c"/"] and opening_sigil?(rest, []) ->
             {:none, 0}
 
           true ->
@@ -631,9 +617,20 @@ defmodule Code.Fragment do
     end
   end
 
-  defp opening_sigil?([h | rest]) when h in ?A..?Z, do: opening_sigil?(rest)
-  defp opening_sigil?([?~ | rest]) when rest == [] or hd(rest) not in @tilde_op_prefix, do: true
-  defp opening_sigil?(_), do: false
+  # Receives the reversed charlist before the sigil delimiter
+  defp opening_sigil?([?~ | rest], acc) when rest == [] or hd(rest) not in @tilde_op_prefix,
+    do: sigil_name?(acc)
+
+  defp opening_sigil?([h | rest], acc) when h in ?A..?Z or h in ?a..?z or h in ?0..?9,
+    do: opening_sigil?(rest, [h | acc])
+
+  defp opening_sigil?(_, _), do: false
+
+  # A sigil is either a single lowercase letter or starts
+  # with an uppercase letter followed by uppercase letters or digits
+  defp sigil_name?([h]) when h in ?a..?z, do: true
+  defp sigil_name?([h | t]) when h in ?A..?Z, do: Enum.all?(t, &(&1 in ?A..?Z or &1 in ?0..?9))
+  defp sigil_name?(_), do: false
 
   @doc """
   Receives a string and returns the surround context.
@@ -871,30 +868,43 @@ defmodule Code.Fragment do
 
         case codepoint_cursor_context(reversed) do
           {{:operator, ~c"&"}, offset} when hd(rest) in ?0..?9 ->
-            arg = Enum.take_while(rest, &(&1 in ?0..?9))
+            {arg, rest} = Enum.split_while(rest, &(&1 in ?0..?9))
 
-            build_surround(
-              {:capture_arg, ~c"&" ++ arg},
-              :lists.reverse(arg, reversed),
-              line,
-              offset + length(arg)
-            )
+            if rest == [] or hd(rest) in @non_identifier do
+              build_surround(
+                {:capture_arg, ~c"&" ++ arg},
+                :lists.reverse(arg, reversed),
+                line,
+                offset + length(arg)
+              )
+            else
+              :none
+            end
 
           {{:operator, acc}, offset} ->
             build_surround({:operator, acc}, reversed, line, offset)
 
-          {{:sigil, ~c""}, offset} when hd(rest) in ?a..?z ->
-            build_surround({:sigil, [hd(rest)]}, [hd(rest) | reversed], line, offset + 1)
+          {{:sigil, ~c""}, offset} when hd(rest) in ?a..?z or hd(rest) in ?A..?Z ->
+            [h | rest] = rest
 
-          {{:sigil, ~c""}, offset} when hd(rest) in ?A..?Z ->
-            name = Enum.take_while(rest, &(&1 in ?A..?Z))
+            {name, rest} =
+              if h in ?A..?Z,
+                do: Enum.split_while(rest, &(&1 in ?A..?Z or &1 in ?0..?9)),
+                else: {[], rest}
 
-            build_surround(
-              {:sigil, name},
-              :lists.reverse(name, reversed),
-              line,
-              offset + length(name)
-            )
+            # The sigil name must be followed by its delimiter (or nothing)
+            if rest == [] or hd(rest) in @sigil_delimiters do
+              name = [h | name]
+
+              build_surround(
+                {:sigil, name},
+                :lists.reverse(name, reversed),
+                line,
+                offset + length(name)
+              )
+            else
+              :none
+            end
 
           {{:dot, _, [_ | _]} = dot, offset} ->
             build_surround(dot, reversed, line, offset)

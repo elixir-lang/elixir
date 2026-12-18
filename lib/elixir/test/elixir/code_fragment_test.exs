@@ -395,6 +395,18 @@ defmodule CodeFragmentTest do
       assert CF.cursor_context("~MD/") == :none
       assert CF.cursor_context("~MD<") == :none
 
+      assert CF.cursor_context("~MD5") == {:sigil, ~c"MD5"}
+      assert CF.cursor_context("~MD5/") == :none
+      assert CF.cursor_context("~MD5|") == :none
+
+      # Not sigils
+      assert CF.cursor_context("~Ab") == {:alias, ~c"Ab"}
+      assert CF.cursor_context("~ab") == {:local_or_var, ~c"ab"}
+      assert CF.cursor_context("foo.~Ab") == {:alias, ~c"Ab"}
+      assert CF.cursor_context("foo.~ab") == {:local_or_var, ~c"ab"}
+      assert CF.cursor_context("~Ab/") == {:operator, ~c"/"}
+      assert CF.cursor_context("~ab<") == {:operator, ~c"<"}
+
       assert CF.cursor_context("Foo.~") == :none
       assert CF.cursor_context("Foo.~ ") == :none
     end
@@ -1194,6 +1206,29 @@ defmodule CodeFragmentTest do
              }
 
       assert CF.surround_context("~MD|foo|", {1, 4}) == :none
+
+      assert CF.surround_context("~MD5|foo|", {1, 1}) == %{
+               begin: {1, 1},
+               context: {:sigil, ~c"MD5"},
+               end: {1, 5}
+             }
+
+      assert CF.surround_context("~MD5|foo|", {1, 4}) == %{
+               begin: {1, 1},
+               context: {:sigil, ~c"MD5"},
+               end: {1, 5}
+             }
+
+      assert CF.surround_context("~Mab|foo|", {1, 1}) == :none
+      assert CF.surround_context("~ab|foo|", {1, 1}) == :none
+      assert CF.surround_context("~r?foo?", {1, 1}) == :none
+      assert CF.surround_context("~r.foo", {1, 1}) == :none
+
+      assert CF.surround_context("foo.~ab", {1, 6}) == %{
+               begin: {1, 6},
+               context: {:local_or_var, ~c"ab"},
+               end: {1, 8}
+             }
     end
 
     test "dot operator" do
@@ -1244,6 +1279,15 @@ defmodule CodeFragmentTest do
                  end: {1, 7}
                }
       end
+
+      assert CF.surround_context("&1.foo", {1, 1}) == %{
+               context: {:capture_arg, ~c"&1"},
+               begin: {1, 1},
+               end: {1, 3}
+             }
+
+      assert CF.surround_context("&1a", {1, 1}) == :none
+      assert CF.surround_context("&1a", {1, 2}) == :none
     end
 
     test "capture operator false positive" do
