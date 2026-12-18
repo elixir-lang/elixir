@@ -216,6 +216,26 @@ defmodule Mix.ReleaseTest do
       end)
     end
 
+    test "orders OTP versions numerically", context do
+      in_tmp(context.test, fn ->
+        erts_path = Path.expand("erts-#{@erts_version}")
+        File.mkdir_p!(erts_path)
+
+        for version <- ["9.2.4", "10.4.2", "10.4.10", "10.4.10.1"] do
+          ebin = Path.join(["lib", "kernel-#{version}", "ebin"])
+          File.mkdir_p!(ebin)
+
+          File.write!(
+            Path.join(ebin, "kernel.app"),
+            "{application,kernel,[{vsn,\"#{version}\"},{modules,[]},{applications,[]}]}."
+          )
+        end
+
+        release = from_config!(nil, config(), include_erts: erts_path)
+        assert release.applications.kernel[:vsn] == ~c"10.4.10.1"
+      end)
+    end
+
     test "raises on unknown app" do
       assert_raise Mix.Error, "Could not find application :unknown", fn ->
         from_config!(nil, config(releases: [demo: [applications: [unknown: :none]]]), [])
