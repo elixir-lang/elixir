@@ -356,11 +356,20 @@ defmodule Mix.Release do
   end
 
   defp otp_path(otp_root, app) do
-    path = Path.join(otp_root, "#{app}-*")
+    otp_root
+    |> Path.join("#{app}-*")
+    |> Path.wildcard()
+    |> case do
+      [] ->
+        nil
 
-    case Path.wildcard(path) do
-      [] -> nil
-      paths -> paths |> Enum.sort() |> List.last() |> to_charlist()
+      paths ->
+        paths
+        |> Enum.max_by(fn path ->
+          [_, version] = String.split(Path.basename(path), "-", parts: 2)
+          version |> String.split(".") |> Enum.map(&Integer.parse/1)
+        end)
+        |> to_charlist()
     end
   end
 
