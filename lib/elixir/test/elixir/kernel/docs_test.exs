@@ -103,6 +103,30 @@ defmodule Kernel.DocsTest do
   end
 
   describe "compiled with docs" do
+    test "infers the struct name from a macro expanded in a match" do
+      defmodule StructName do
+        defmacro selected do
+          if Macro.Env.in_match?(__CALLER__), do: URI, else: Range
+        end
+      end
+
+      write_beam(
+        defmodule StructSignatureDocs do
+          require StructName
+
+          @doc "Accepts a URI."
+          def accept(%StructName.selected(){}), do: :accepted
+        end
+      )
+
+      assert StructSignatureDocs.accept(%URI{}) == :accepted
+
+      assert {:docs_v1, _, _, _, _, _, docs} = Code.fetch_docs(StructSignatureDocs)
+
+      assert {{:function, :accept, 1}, _, ["accept(uri)"], _, _} =
+               List.keyfind(docs, {:function, :accept, 1}, 0)
+    end
+
     test "infers signatures" do
       write_beam(
         defmodule SignatureDocs do
