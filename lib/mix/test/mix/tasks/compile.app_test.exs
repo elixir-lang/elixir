@@ -73,6 +73,28 @@ defmodule Mix.Tasks.Compile.AppTest do
     end)
   end
 
+  test "generates .app file when the project is replaced by an older one" do
+    in_fixture("no_mixfile", fn ->
+      File.write!("mix.exs", "")
+      Mix.Project.push(CustomProject, Path.expand("mix.exs"))
+      Process.put(:application, env: [key: :old])
+
+      Mix.Tasks.Compile.Elixir.run([])
+      assert Mix.Tasks.Compile.App.run([]) == {:ok, []}
+      assert parse_resource_file(:custom_project)[:env] == [key: :old]
+
+      Process.put(:application, env: [key: :new])
+      assert Mix.Tasks.Compile.App.run([]) == {:noop, []}
+      assert parse_resource_file(:custom_project)[:env] == [key: :old]
+
+      File.touch!("mix.exs", {{2010, 1, 1}, {0, 0, 0}})
+      assert Mix.Tasks.Compile.App.run([]) == {:ok, []}
+      assert parse_resource_file(:custom_project)[:env] == [key: :new]
+
+      assert Mix.Tasks.Compile.App.run([]) == {:noop, []}
+    end)
+  end
+
   test "generates .app file with compile_env" do
     in_fixture("no_mixfile", fn ->
       Mix.Project.push(MixTest.Case.Sample)

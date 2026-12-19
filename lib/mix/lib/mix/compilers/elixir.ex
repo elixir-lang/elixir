@@ -89,8 +89,9 @@ defmodule Mix.Compilers.Elixir do
     local_deps = Enum.reject(Mix.Dep.cached(), & &1.scm.fetchable?())
 
     # If mix.exs has changed, recompile anything that calls Mix.Project.
+    # We check for any change, as mix.exs may be replaced by an older file.
     stale =
-      if project_mtime > old_project_mtime,
+      if project_mtime != old_project_mtime,
         do: [Mix.Project | stale],
         else: stale
 

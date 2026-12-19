@@ -37,12 +37,15 @@ defmodule Mix.AppLoader do
     manifest = manifest(config)
     modified = Mix.Utils.last_modified(manifest)
 
-    # We depend both on the lockfile via compile.lock (a build artifact) via
-    # `config_mtime` and `project_file`. Ideally we compare the `project_file`
-    # timestamp (a source artifact) against its old timestamp (instead of the
-    # manifest timestamp which is a build artifact), but at the moment there
-    # is no trivial place to store it.
-    if Mix.Utils.stale?([Mix.Project.config_mtime(), Mix.Project.project_file()], [modified]) do
+    # We depend on the lockfile via compile.lock (a build artifact) via
+    # `config_mtime` and on the `project_file`. compile.app stores the
+    # `project_file` mtime in its manifest, so we compare against it,
+    # which also detects when the project is replaced by an older one.
+    app_manifest = Mix.Tasks.Compile.App.manifest(config)
+    project_mtime = Mix.Utils.last_modified(Mix.Project.project_file())
+
+    if project_mtime != Mix.Utils.last_modified(app_manifest) or
+         Mix.Utils.stale?([Mix.Project.config_mtime()], [modified]) do
       manifest
     else
       List.first(

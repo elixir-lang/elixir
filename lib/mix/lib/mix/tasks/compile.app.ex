@@ -6,6 +6,7 @@ defmodule Mix.Tasks.Compile.App do
   use Mix.Task.Compiler
 
   @recursive true
+  @manifest "compile.app"
 
   @moduledoc """
   Writes a `.app` file.
@@ -154,11 +155,15 @@ defmodule Mix.Tasks.Compile.App do
 
     # If configurations changed, we may have changed compile_env.
     # If compile_path changed, we may have added or removed files.
-    # If the project changed, we may have changed other properties.
     new_mtime =
       Mix.Project.config_mtime()
-      |> max(Mix.Utils.last_modified(Mix.Project.project_file()))
       |> max(Mix.Utils.last_modified(compile_path))
+
+    # If the project changed, we may have changed other properties.
+    # The manifest stores the project mtime, so we can detect when
+    # the project file is replaced by an older one.
+    manifest = manifest(config)
+    project_mtime = Mix.Utils.last_modified(Mix.Project.project_file())
 
     current_properties = current_app_properties(target)
     current_compile_env = Mix.ProjectStack.compile_env(nil)
@@ -166,6 +171,7 @@ defmodule Mix.Tasks.Compile.App do
     {changed?, modules} =
       cond do
         opts[:force] || new_mtime > Mix.Utils.last_modified(target) ||
+          project_mtime != Mix.Utils.last_modified(manifest) ||
             (current_compile_env != nil and
                current_compile_env != Keyword.get(current_properties, :compile_env, [])) ->
           {true, nil}
@@ -215,16 +221,29 @@ defmodule Mix.Tasks.Compile.App do
           File.touch!(compile_path, new_mtime)
         end
 
+        touch_manifest(manifest, project_mtime)
         Mix.shell().info("Generated #{app} app")
         {:ok, []}
       else
         File.touch!(target, new_mtime)
+        touch_manifest(manifest, project_mtime)
         {:noop, []}
       end
     else
       :application.load({:application, app, current_properties})
       {:noop, []}
     end
+  end
+
+  @impl true
+  def manifests, do: [manifest(Mix.Project.config())]
+
+  @doc false
+  def manifest(config), do: Path.join(Mix.Project.manifest_path(config), @manifest)
+
+  defp touch_manifest(manifest, mtime) do
+    File.mkdir_p!(Path.dirname(manifest))
+    File.touch!(manifest, mtime)
   end
 
   defp current_app_properties(target) do

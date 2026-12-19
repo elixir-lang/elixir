@@ -57,7 +57,30 @@ defmodule Mix.Tasks.CompileTest do
   @tag project: [compilers: [:elixir, :app, :custom]]
   test "compiles does not require all compilers available on manifest" do
     assert Mix.Task.Compiler.manifests() |> Enum.map(&Path.basename/1) ==
-             ["compile.yecc", "compile.leex", "compile.elixir"]
+             ["compile.yecc", "compile.leex", "compile.elixir", "compile.app"]
+  end
+
+  test "recomputes the app cache when mix.exs is replaced by an older one" do
+    in_fixture("no_mixfile", fn ->
+      File.write!("mix.exs", "")
+      Mix.Project.pop()
+      Mix.Project.push(MixTest.Case.Sample, Path.expand("mix.exs"))
+      app_cache = "_build/dev/lib/sample/.mix/compile.app_cache"
+
+      assert Mix.Task.run("compile") == {:ok, []}
+      %{mtime: mtime} = File.stat!(app_cache, time: :posix)
+      File.write!(app_cache, "unchanged")
+      File.touch!(app_cache, mtime)
+
+      Mix.Task.clear()
+      assert Mix.Task.run("compile") == {:noop, []}
+      assert File.read!(app_cache) == "unchanged"
+
+      File.touch!("mix.exs", {{2010, 1, 1}, {0, 0, 0}})
+      Mix.Task.clear()
+      Mix.Task.run("compile")
+      assert File.read!(app_cache) != "unchanged"
+    end)
   end
 
   test "compiles a project with mixfile" do
