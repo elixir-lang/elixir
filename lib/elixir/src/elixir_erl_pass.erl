@@ -698,7 +698,8 @@ translate_remote(Left, Right, Meta, Args, S) ->
         [TOne, TTwo] -> {{op, Ann, Right, TOne, TTwo}, SA}
       end;
     {reorder, ErlLeft, ErlRight, FunArgs} ->
-      evaluate_first(Args, Ann, S, fun(ErlArgs) ->
+      {TArgs, SA} = translate_args(Args, Ann, S),
+      evaluate_args(TArgs, Ann, SA, fun(ErlArgs) ->
         TLeft = {atom, Ann, ErlLeft},
         TRight = {atom, Ann, ErlRight},
         {call, Ann, {remote, Ann, TLeft, TRight}, FunArgs(Ann, ErlArgs)}
@@ -789,14 +790,19 @@ reorder_strategy(_, _, _) -> none.
 increment(_Ann, {integer, Ann, Number}) when is_number(Number) -> {integer, Ann, Number + 1};
 increment(Ann, Other) -> {op, Ann, '+', Other, {integer, Ann, 1}}.
 
-evaluate_first([{Var, _Meta, Ctx} | _Tail] = Args, Ann, S, Fun) when is_atom(Var), is_atom(Ctx) ->
-  {TArgs, ST} = translate_args(Args, Ann, S),
-  {Fun(TArgs), ST};
-evaluate_first(Args, Ann, S, Fun) ->
+%% Evaluate arguments in source order before reordering them or incrementing an index.
+evaluate_args([], _Ann, S, Fun) ->
+  {Fun([]), S};
+evaluate_args([{nil, _} = Head | Tail], Ann, S, Fun) ->
+  evaluate_args(Tail, Ann, S, fun(Rest) -> Fun([Head | Rest]) end);
+evaluate_args([{Kind, _, _} = Head | Tail], Ann, S, Fun) when
+    Kind == var; Kind == atom; Kind == integer; Kind == float ->
+  evaluate_args(Tail, Ann, S, fun(Rest) -> Fun([Head | Rest]) end);
+evaluate_args([Head | Tail], Ann, S, Fun) ->
   {VarName, SV} = elixir_erl_var:build('_', S),
-  {[Head | Tail], ST} = translate_args(Args, Ann, SV),
   Var = {var, Ann, VarName},
-  {{block, Ann, [{match, Ann, Var, Head}, Fun([Var | Tail])]}, ST}.
+  {Expr, ST} = evaluate_args(Tail, Ann, SV, fun(Rest) -> Fun([Var | Rest]) end),
+  {{block, Ann, [{match, Ann, Var, Head}, Expr]}, ST}.
 
 % Only fold enumerable arguments when the implementation handles lists directly.
 inline_pure_function('Elixir.Duration', 'new!', [Units]) -> is_list(Units);

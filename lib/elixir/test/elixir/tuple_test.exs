@@ -24,6 +24,24 @@ defmodule TupleTest do
     assert Process.info(self(), :messages) == {:messages, [{:a, :b, :c}, 1]}
   end
 
+  test "tuple updates evaluate all arguments before incrementing the index" do
+    assert_raise ArithmeticError, fn ->
+      put_elem(send(self(), {:a}), send(self(), Process.get(:index, :bad)), send(self(), :value))
+    end
+
+    assert Process.info(self(), :messages) == {:messages, [{:a}, :bad, :value]}
+  end
+
+  test "tuple insertion evaluates the value before incrementing the index" do
+    tuple = {:a}
+
+    assert_raise ArgumentError, fn ->
+      Tuple.insert_at(tuple, send(self(), Process.get(:index, :bad)), String.to_integer("bad"))
+    end
+
+    assert_received :bad
+  end
+
   test "keyword syntax is supported in tuple literals" do
     assert {1, 2, three: :four} == {1, 2, [three: :four]}
   end
