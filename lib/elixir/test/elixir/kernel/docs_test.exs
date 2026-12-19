@@ -18,6 +18,10 @@ defmodule Kernel.DocsTest do
     end
   end
 
+  defmacro struct_in_match do
+    if Macro.Env.in_match?(__CALLER__), do: URI, else: raise("expected match context")
+  end
+
   test "attributes format" do
     defmodule DocAttributes do
       @moduledoc "Module doc"
@@ -116,6 +120,9 @@ defmodule Kernel.DocsTest do
           def with_map_and_default(%{key: value} \\ %{key: :default}), do: value
           def with_struct(%URI{}), do: :ok
 
+          require Kernel.DocsTest
+          def with_struct_macro(%Kernel.DocsTest.struct_in_match(){}), do: :ok
+
           def with_underscore({_, _} = _two_tuple), do: :ok
           def with_underscore(_), do: :error
 
@@ -145,6 +152,7 @@ defmodule Kernel.DocsTest do
                with_defaults,
                with_map_and_default,
                with_struct,
+               with_struct_macro,
                with_underscore
              ] = Enum.sort(signatures)
 
@@ -173,6 +181,9 @@ defmodule Kernel.DocsTest do
 
       # with_struct/1
       assert {{:with_struct, 1}, ["with_struct(uri)"]} = with_struct
+
+      # with_struct_macro/1
+      assert {{:with_struct_macro, 1}, ["with_struct_macro(uri)"]} = with_struct_macro
 
       # with_underscore/1
       assert {{:with_underscore, 1}, ["with_underscore(two_tuple)"]} = with_underscore
