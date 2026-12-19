@@ -109,6 +109,25 @@ defmodule Record do
         gid: :undefined
       ]
 
+  ## Recompilation
+
+  When records are extracted at compile time, the calling module does not
+  automatically depend on the Erlang file. Therefore, if you are extracting
+  records from a file that may change, such as one in your project, you must
+  declare it as an external resource, so the module is recompiled whenever
+  the file changes:
+
+      defmodule User do
+        require Record
+
+        @external_resource "include/user.hrl"
+        Record.defrecord(:user, Record.extract(:user, from: "include/user.hrl"))
+      end
+
+  Otherwise, if the record fields are reordered, the module will keep accessing
+  fields by their old positions. If the file includes other files that may also
+  change, those must be declared as external resources too. See
+  the `@external_resource` section in `Module` for more information.
   """
   @spec extract(name :: atom, extract_opts) :: keyword
   def extract(name, opts) when is_atom(name) and is_list(opts) do
@@ -126,6 +145,8 @@ defmodule Record do
 
   Accepts the same options as listed for `Record.extract/2`.
 
+  See the "Recompilation" section in `Record.extract/2` for declaring the
+  extracted file as an external resource.
   """
   @spec extract_all(extract_opts) :: [{name :: atom, keyword}]
   def extract_all(opts) when is_list(opts) do
