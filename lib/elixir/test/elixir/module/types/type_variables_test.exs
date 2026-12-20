@@ -97,6 +97,8 @@ defmodule Module.Types.TypeVariablesTest do
 
       assert subtype?(non_empty_list(integer(), opt_intersection(x, atom())), type)
       refute subtype?(non_empty_list(integer(), atom()), type)
+
+      assert to_quoted_string(list_cons(integer(), x)) == "list_cons(integer(), x)"
     end
 
     test "with variables in optional map fields" do
@@ -164,6 +166,11 @@ defmodule Module.Types.TypeVariablesTest do
 
       assert {false, element} = tuple_fetch(opt_intersection(x, tuple([integer()])), 0)
       assert equal?(element, integer())
+
+      # The tail of a proper list may have variables at the top level
+      tail = opt_intersection(x, list(integer()))
+      assert {false, elements} = list_of(non_empty_list(integer(), tail))
+      assert equal?(elements, integer())
     end
 
     test "of map keys with variables" do

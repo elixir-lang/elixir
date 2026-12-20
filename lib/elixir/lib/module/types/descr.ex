@@ -3383,7 +3383,9 @@ defmodule Module.Types.Descr do
   defp list_of_result(empty?, value), do: {empty?, value}
 
   defp list_elements(type, seen) do
-    type = unfold(type)
+    # Tails may have variables at the top level: their elements are
+    # projected from the union of the leaves, as in list_of/1.
+    type = type |> unfold() |> monomorphic() |> unfold()
 
     cond do
       empty?(type) ->
@@ -3651,11 +3653,18 @@ defmodule Module.Types.Descr do
   defp list_pair_base(:term, :term), do: {:ok, @not_non_empty_list}
 
   defp list_pair_base(head, tail) do
-    base = Map.delete(unfold(tail), :list)
+    case unfold(tail) do
+      %{} = unfolded ->
+        base = Map.delete(unfolded, :list)
 
-    if equal?(tail, bare_union(base, list_cons_static(head, list_closure_node(head, base)))),
-      do: {:ok, base},
-      else: :error
+        if equal?(tail, bare_union(base, list_cons_static(head, list_closure_node(head, base)))),
+          do: {:ok, base},
+          else: :error
+
+      # A tail with variables at the top level is printed as it is
+      {:type_variables, _} ->
+        :error
+    end
   end
 
   # Returns the arguments to print a non empty list with the given list and
