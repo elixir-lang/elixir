@@ -48,6 +48,17 @@ defmodule Module.Types.Helpers do
   def get_meta(_other), do: []
 
   @doc """
+  Returns the file of the node with `meta`, which is the stack file
+  unless the node comes from another file.
+  """
+  def get_file(meta, stack) do
+    case Keyword.get(meta, :file) do
+      file when is_binary(file) -> file
+      _ -> stack.file
+    end
+  end
+
+  @doc """
   Attaches span information.
   """
   def with_span(meta, name) do
@@ -559,7 +570,7 @@ defmodule Module.Types.Helpers do
 
   defp effectively_warn(module, warning, meta, stack, context) do
     {fun, arity} = stack.function
-    location = {stack.file, meta, {stack.module, fun, arity}}
+    location = {get_file(meta, stack), meta, {stack.module, fun, arity}}
     %{context | warnings: [{module, warning, location} | context.warnings]}
   end
 

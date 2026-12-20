@@ -80,6 +80,67 @@ defmodule Kernel.QuoteTest do
     :code.delete(Kernel.QuoteTest.KeepFileUser)
   end
 
+  test "keep file of code from other files in diagnostics and Erlang annotations" do
+    Code.compile_string(
+      """
+      defmodule Kernel.QuoteTest.KeepFileDiagnostics do
+        defmacro defkeep(name, do: body) do
+          quote location: :keep do
+            def unquote(name)() do
+              :erlang.put(:key, :value)
+              unquote(body)
+            end
+          end
+        end
+      end
+      """,
+      "keep_file_diagnostics.ex"
+    )
+
+    {[{_, binary}], diagnostics} =
+      Code.with_diagnostics(fn ->
+        Code.compile_string(
+          """
+          defmodule Kernel.QuoteTest.KeepFileDiagnosticsUser do
+            require Kernel.QuoteTest.KeepFileDiagnostics
+
+            Kernel.QuoteTest.KeepFileDiagnostics.defkeep :run do
+              unused = :erlang.get(:key)
+              Atom.to_string({:ok, :erlang.get(:key)})
+            end
+          end
+          """,
+          "keep_file_diagnostics_user.ex"
+        )
+      end)
+
+    user_file = Path.absname("keep_file_diagnostics_user.ex")
+
+    assert [
+             %{file: ^user_file, position: {5, 5}, message: unused_message},
+             %{file: ^user_file, position: {6, 10}, message: type_message}
+           ] = Enum.sort_by(diagnostics, & &1.position)
+
+    assert unused_message =~ ~s(variable "unused" is unused)
+    assert type_message =~ "incompatible types given to Atom.to_string/1"
+
+    {:ok, {_, [abstract_code: {:raw_abstract_v1, forms}]}} =
+      :beam_lib.chunks(binary, [:abstract_code])
+
+    [[{:clause, _, [], [], [put, {:block, _, [_, to_string]}]}]] =
+      for {:function, _, :run, 0, clauses} <- forms, do: clauses
+
+    assert :erl_anno.file(elem(put, 1)) == :undefined
+    assert :erl_anno.line(elem(put, 1)) == 5
+    assert :erl_anno.file(elem(to_string, 1)) == ~c"keep_file_diagnostics_user.ex"
+    assert :erl_anno.line(elem(to_string, 1)) == 6
+  after
+    :code.purge(Kernel.QuoteTest.KeepFileDiagnostics)
+    :code.delete(Kernel.QuoteTest.KeepFileDiagnostics)
+    :code.purge(Kernel.QuoteTest.KeepFileDiagnosticsUser)
+    :code.delete(Kernel.QuoteTest.KeepFileDiagnosticsUser)
+  end
+
   test "fixed line" do
     assert quote(line: 3, do: bar(1, 2, 3)) == {:bar, [line: 3], [1, 2, 3]}
     assert quote(line: false, do: bar(1, 2, 3)) == {:bar, [], [1, 2, 3]}
