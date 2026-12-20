@@ -1086,6 +1086,7 @@ defmodule Module do
 
   defp simplify_arg({:\\, _, [left, right]}, counters, env) do
     {left, counters} = simplify_arg(left, counters, env)
+    env = %{env | context: nil}
 
     right =
       Macro.prewalk(right, fn
