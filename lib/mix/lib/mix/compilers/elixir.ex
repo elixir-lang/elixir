@@ -542,14 +542,15 @@ defmodule Mix.Compilers.Elixir do
           moduleless = if modules == [], do: [source | moduleless], else: moduleless
 
           cond do
-            Enum.any?(external, &stale_external?(&1, sources_stats)) or
+            Enum.any?(external, &Mix.Utils.stale_snapshot?(&1, sources_stats)) or
                 has_any_key?(modules_to_recompile, modules) ->
               {Map.put(acc, source, true), moduleless}
 
             size != last_size or
               has_any_key?(stale_modules, modules) or
                 (last_mtime != mtime and
-                   (missing_beam_file?(dest, modules) or digest_changed?(source, digest))) ->
+                   (missing_beam_file?(dest, modules) or
+                      Mix.Utils.digest_changed?(source, digest))) ->
               {Map.put(acc, source, true), moduleless}
 
             true ->
@@ -599,17 +600,6 @@ defmodule Mix.Compilers.Elixir do
     {modules, exports, changed, sources_stats, moduleless}
   end
 
-  @doc false
-  def stale_external?({external, {mtime, size}, digest}, sources_stats) do
-    case sources_stats do
-      %{^external => {0, -1}} ->
-        digest != nil
-
-      %{^external => {last_mtime, last_size}} ->
-        size != last_size or (last_mtime != mtime and digest_changed?(external, digest))
-    end
-  end
-
   defp mtimes_and_sizes(sources) do
     Enum.reduce(sources, %{}, fn {source, source(external: external)}, map ->
       map = Map.put_new_lazy(map, source, fn -> Mix.Utils.last_modified_and_size(source) end)
@@ -618,23 +608,6 @@ defmodule Mix.Compilers.Elixir do
         Map.put_new_lazy(map, file, fn -> Mix.Utils.last_modified_and_size(file) end)
       end)
     end)
-  end
-
-  defp digest_changed?(file, digest) do
-    case File.read(file) do
-      {:ok, binary} -> digest != digest_contents(binary)
-      {:error, _} -> true
-    end
-  end
-
-  defp digest_contents(contents) do
-    case :erlang.system_info(:wordsize) do
-      8 -> :crypto.hash(:blake2b, contents)
-      _ -> :crypto.hash(:blake2s, contents)
-    end
-  rescue
-    # Blake may not be available on all OpenSSL distribution
-    _ -> :erlang.md5(contents)
   end
 
   defp set_compiler_opts(opts) do
@@ -1761,7 +1734,7 @@ defmodule Mix.Compilers.Elixir do
       source(
         source,
         # We preserve the digest if the file is recompiled but not changed
-        digest: source(source, :digest) || file |> File.read!() |> digest_contents(),
+        digest: source(source, :digest) || file |> File.read!() |> Mix.Utils.digest_contents(),
         compile_references: compile_references,
         export_references: export_references,
         runtime_references: runtime_references,
@@ -1782,7 +1755,7 @@ defmodule Mix.Compilers.Elixir do
     } = state
 
     file = Path.relative_to(file, cwd)
-    external = snapshot_external_resources(external, cwd)
+    external = Mix.Utils.snapshot_files(external, cwd)
     old_export = Map.get(exports, module)
 
     stale_exports =
@@ -1847,19 +1820,6 @@ defmodule Mix.Compilers.Elixir do
 
       true ->
         :module
-    end
-  end
-
-  @doc false
-  def snapshot_external_resources(external, cwd) do
-    for file <- external do
-      digest =
-        case File.read(file) do
-          {:ok, binary} -> digest_contents(binary)
-          {:error, _} -> nil
-        end
-
-      {Path.relative_to(file, cwd), Mix.Utils.last_modified_and_size(file), digest}
     end
   end
 

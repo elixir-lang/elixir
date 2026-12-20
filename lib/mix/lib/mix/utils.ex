@@ -343,6 +343,83 @@ defmodule Mix.Utils do
   end
 
   @doc """
+  Returns snapshots of the given files.
+
+  Each snapshot is a `{path, {mtime, size}, digest}` tuple, where
+  `path` is relative to `cwd`, `{mtime, size}` is as returned by
+  `last_modified_and_size/1`, and `digest` is `nil` if the file
+  cannot be read. Use `stale_snapshot?/2` to check for changes.
+
+  The caller must ensure the `:crypto` application is available,
+  see `digest_contents/1`.
+  """
+  def snapshot_files(files, cwd) do
+    for file <- files do
+      digest =
+        case File.read(file) do
+          {:ok, binary} -> digest_contents(binary)
+          {:error, _} -> nil
+        end
+
+      {Path.relative_to(file, cwd), last_modified_and_size(file), digest}
+    end
+  end
+
+  @doc """
+  Returns `true` if the file in the given snapshot has changed.
+
+  `stats` is a map of paths to their `last_modified_and_size/1`,
+  which must include the snapshot path. A change in size means the
+  file changed. If only the mtime differs, the digests are compared.
+  If the file has been removed, it is stale only if it existed when
+  the snapshot was taken.
+
+  The caller must ensure the `:crypto` application is available,
+  see `digest_contents/1`.
+  """
+  def stale_snapshot?(snapshot, stats \\ %{})
+
+  def stale_snapshot?({file, {mtime, size}, digest}, stats) do
+    case Map.get_lazy(stats, file, fn -> last_modified_and_size(file) end) do
+      {0, -1} ->
+        digest != nil
+
+      {last_mtime, last_size} ->
+        size != last_size or (last_mtime != mtime and digest_changed?(file, digest))
+    end
+  end
+
+  @doc """
+  Returns `true` if the contents of `file` do not match `digest`.
+
+  The caller must ensure the `:crypto` application is available,
+  see `digest_contents/1`.
+  """
+  def digest_changed?(file, digest) do
+    case File.read(file) do
+      {:ok, binary} -> digest != digest_contents(binary)
+      {:error, _} -> true
+    end
+  end
+
+  @doc """
+  Returns the digest of the given contents.
+
+  The caller must ensure the `:crypto` application is available,
+  by calling `Mix.ensure_application!(:crypto)`, otherwise it falls
+  back to a different digest.
+  """
+  def digest_contents(contents) do
+    case :erlang.system_info(:wordsize) do
+      8 -> :crypto.hash(:blake2b, contents)
+      _ -> :crypto.hash(:blake2s, contents)
+    end
+  rescue
+    # Blake may not be available on all OpenSSL distribution
+    _ -> :erlang.md5(contents)
+  end
+
+  @doc """
   Prints n files are being compiled with the given extension.
   """
   def compiling_n(0, _ext), do: :ok

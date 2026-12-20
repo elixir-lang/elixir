@@ -121,6 +121,7 @@ defmodule Mix.Compilers.Test do
     # We fetch the time from before we read files so any future change
     # to files, including the ones while tests run, is picked up later
     timestamp = System.os_time(:second)
+    Mix.ensure_application!(:crypto)
     manifest = manifest()
     modified = Mix.Utils.last_modified(manifest)
     {test_sources, test_modules, old_project} = read_manifest()
@@ -154,7 +155,7 @@ defmodule Mix.Compilers.Test do
           for(
             {source, source(external: external)} <- test_sources,
             Mix.Utils.stale?([source], [modified]) or
-              Enum.any?(external, &CE.stale_external?(&1, externals_stats)),
+              Enum.any?(external, &Mix.Utils.stale_snapshot?(&1, externals_stats)),
             do: source
           )
       end
@@ -360,7 +361,7 @@ defmodule Mix.Compilers.Test do
 
   defp each_module(pid, cwd, file, module, _binary) do
     external =
-      CE.snapshot_external_resources(Module.get_attribute(module, :external_resource), cwd)
+      Mix.Utils.snapshot_files(Module.get_attribute(module, :external_resource), cwd)
 
     if external != [] do
       Agent.update(pid, fn {sources, modules} ->
