@@ -17,7 +17,7 @@ defmodule Mix.Compilers.Test do
   # Necessary to avoid warnings during bootstrap
   @compile {:no_warn_undefined, ExUnit}
   @stale_manifest "compile.test_stale"
-  @manifest_vsn 5
+  @manifest_vsn 6
 
   @doc """
   Requires and runs test files.
@@ -123,14 +123,19 @@ defmodule Mix.Compilers.Test do
     timestamp = System.os_time(:second)
     manifest = manifest()
     modified = Mix.Utils.last_modified(manifest)
-    {test_sources, test_modules} = read_manifest()
+    {test_sources, test_modules, old_project} = read_manifest()
 
     removed =
       for {source, _} <- test_sources, source not in matched_test_files, do: source
 
+    # We store the project and config mtimes in the manifest, so we can
+    # detect when they are replaced by older files.
+    project = {Mix.Utils.last_modified(Mix.Project.project_file()), CE.config_mtime()}
     test_helpers = Enum.map(test_paths, &Path.join(&1, "test_helper.exs"))
-    sources = [Mix.Project.config_mtime(), Mix.Project.project_file() | test_helpers]
-    force = opts[:force] || Mix.Utils.stale?(sources, [modified])
+
+    force =
+      opts[:force] || project_changed?(project, old_project) ||
+        Mix.Utils.stale?(test_helpers, [modified])
 
     changed =
       if force do
@@ -165,7 +170,7 @@ defmodule Mix.Compilers.Test do
       |> MapSet.to_list()
 
     if test_files_to_run == [] do
-      write_manifest(sources, modules, timestamp)
+      write_manifest(sources, modules, project, timestamp)
       {[], nil, nil}
     else
       {:ok, pid} = Agent.start_link(fn -> {sources, modules} end)
@@ -176,26 +181,31 @@ defmodule Mix.Compilers.Test do
         each_file: &each_file(pid, cwd, &1, &2)
       ]
 
-      {test_files_to_run, {pid, timestamp}, parallel_require_callbacks}
+      {test_files_to_run, {pid, project, timestamp}, parallel_require_callbacks}
     end
   end
 
   defp agent_write_manifest(nil), do: :noop
 
-  defp agent_write_manifest({pid, timestamp}) do
+  defp agent_write_manifest({pid, project, timestamp}) do
     Agent.cast(pid, fn {sources, modules} = state ->
-      write_manifest(sources, modules, timestamp)
+      write_manifest(sources, modules, project, timestamp)
       state
     end)
   end
 
   defp agent_stop(nil), do: :noop
 
-  defp agent_stop({pid, _timestamp}) do
+  defp agent_stop({pid, _project, _timestamp}) do
     Agent.stop(pid, :normal, :infinity)
   end
 
   ## Setup helpers
+
+  defp project_changed?({project_mtime, config_mtime}, {old_project_mtime, old_config_mtime}),
+    do: project_mtime != old_project_mtime or CE.config_changed?(config_mtime, old_config_mtime)
+
+  defp project_changed?(_project, nil), do: true
 
   defp externals_stats(sources) do
     Enum.reduce(sources, %{}, fn {_source, source(external: external)}, map ->
@@ -217,24 +227,26 @@ defmodule Mix.Compilers.Test do
 
   defp read_manifest() do
     try do
-      [@manifest_vsn, modules | sources] = manifest() |> File.read!() |> :erlang.binary_to_term()
-      {sources, modules}
+      [@manifest_vsn, project, modules | sources] =
+        manifest() |> File.read!() |> :erlang.binary_to_term()
+
+      {sources, modules, project}
     rescue
-      _ -> {%{}, %{}}
+      _ -> {%{}, %{}, nil}
     end
   end
 
-  defp write_manifest(test_sources, _modules, _timestamp) when test_sources == %{} do
+  defp write_manifest(test_sources, _modules, _project, _timestamp) when test_sources == %{} do
     File.rm(manifest())
     :ok
   end
 
-  defp write_manifest(test_sources = %{}, modules, timestamp) do
+  defp write_manifest(test_sources = %{}, modules, project, timestamp) do
     manifest = manifest()
     File.mkdir_p!(Path.dirname(manifest))
 
     manifest_data =
-      :erlang.term_to_binary([@manifest_vsn, modules | test_sources], [:compressed])
+      :erlang.term_to_binary([@manifest_vsn, project, modules | test_sources], [:compressed])
 
     File.write!(manifest, manifest_data)
     File.touch!(manifest, timestamp)

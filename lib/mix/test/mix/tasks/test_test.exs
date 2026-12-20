@@ -248,6 +248,22 @@ defmodule Mix.Tasks.TestTest do
       end)
     end
 
+    test "runs all tests when mix.exs or config files are replaced by older ones" do
+      in_fixture("test_stale", fn ->
+        File.mkdir_p!("config")
+        File.write!("config/config.exs", "import Config\n")
+        assert_stale_run_output("Result: 2 passed")
+
+        File.touch!("mix.exs", {{2010, 1, 1}, {0, 0, 0}})
+        assert_stale_run_output("Result: 2 passed")
+        assert_stale_run_output("No stale tests")
+
+        File.touch!("config/config.exs", {{2010, 1, 1}, {0, 0, 0}})
+        assert_stale_run_output("Result: 2 passed")
+        assert_stale_run_output("No stale tests")
+      end)
+    end
+
     test "runs tests that have changed or removed external resources" do
       in_fixture("test_stale", fn ->
         File.write!("data.txt", "one")
@@ -1059,8 +1075,11 @@ defmodule Mix.Tasks.TestTest do
     end
   end
 
+  # The project file is tracked by its exact mtime, so we don't change it.
   defp set_all_mtimes(time \\ {{2010, 1, 1}, {0, 0, 0}}) do
-    Enum.each(Path.wildcard("**", match_dot: true), &File.touch!(&1, time))
+    for path <- Path.wildcard("**", match_dot: true), Path.basename(path) != "mix.exs" do
+      File.touch!(path, time)
+    end
   end
 
   defp assert_stale_run_output(opts \\ [], expected) do

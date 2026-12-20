@@ -358,7 +358,8 @@ defmodule Mix.Compilers.Elixir do
   # older one. We skip the lock files, as umbrella children compiled
   # from the umbrella root also include the root lock, and those are
   # only touched to force recompilation (so newer mtimes suffice).
-  defp config_mtime() do
+  @doc false
+  def config_mtime() do
     files =
       for {file, mtime} <- Mix.ProjectStack.config_mtimes(),
           not String.ends_with?(file, "compile.lock"),
@@ -368,7 +369,8 @@ defmodule Mix.Compilers.Elixir do
     {Mix.Project.config_mtime(), files}
   end
 
-  defp config_changed?({mtime, files}, {old_mtime, old_files}),
+  @doc false
+  def config_changed?({mtime, files}, {old_mtime, old_files}),
     do: mtime > old_mtime or files != old_files
 
   defp deps_config(local_deps, opts) do
