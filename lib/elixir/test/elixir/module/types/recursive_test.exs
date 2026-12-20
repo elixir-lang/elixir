@@ -1080,10 +1080,46 @@ defmodule Module.Types.RecursiveTest do
                "dynamic(%{a: recur(t1, %{a: t1} or nil)} or integer()) or %{a: recur(t1, %{a: t1} or nil)}"
     end
 
-    test "keeps dynamic(integer()) inside a recursive definition" do
+    test "lifts dynamic types out of equations" do
+      # Negative positions take the opposite bound
+      assert equal?(
+               recursive(:x, %{x: {:fun, [dynamic()], integer()}}),
+               fun([dynamic()], integer())
+             )
+
+      assert equal?(
+               recursive(:x, %{x: {:diff, atom(), dynamic(atom([:a]))}}),
+               bare_difference(atom(), dynamic(atom([:a])))
+             )
+
+      # X- and X+ refer to each other through function arguments
+      x = recursive(:x, %{x: {:or, integer(), {:fun, [{:var, :x}], dynamic()}}})
+
+      lower =
+        recursive(:lower, %{
+          lower: {:or, integer(), {:fun, [{:var, :upper}], none()}},
+          upper: {:or, integer(), {:fun, [{:var, :lower}], term()}}
+        })
+
+      upper =
+        recursive(:upper, %{
+          lower: {:or, integer(), {:fun, [{:var, :upper}], none()}},
+          upper: {:or, integer(), {:fun, [{:var, :lower}], term()}}
+        })
+
+      assert equal?(lower_bound(x), lower)
+      assert equal?(upper_bound(x), upper)
+
+      # Lists of a gradual recursive type are gradual at the top
+      t = recursive(:t, %{t: {:or, dynamic(), {:or, empty_list(), {:list, {:var, :t}}}}})
+      assert gradual?(t)
+      assert equal?(opt_intersection(t, list(integer())), bare_intersection(t, list(integer())))
+    end
+
+    test "lifts dynamic(integer()) out of a recursive definition" do
       node = recursive(:x, %{x: dynamic(integer())})
 
-      assert to_quoted_string(tuple([node])) == "{recur(t1, dynamic(integer()))}"
+      assert to_quoted_string(tuple([node])) == "dynamic({integer()})"
     end
 
     test "numbers nested definitions by depth" do
