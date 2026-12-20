@@ -368,11 +368,11 @@ defmodule Mix.Utils do
   @doc """
   Returns `true` if the file in the given snapshot has changed.
 
-  `stats` is a map of paths to their `last_modified_and_size/1`,
-  which must include the snapshot path. A change in size means the
-  file changed. If only the mtime differs, the digests are compared.
-  If the file has been removed, it is stale only if it existed when
-  the snapshot was taken.
+  `stats` is an optional map of paths to their `last_modified_and_size/1`,
+  used to avoid stating the same file several times. Paths not in `stats`
+  are stated. A change in size means the file changed. If only the mtime
+  differs, the digests are compared. If the file has been removed, it is
+  stale only if it existed when the snapshot was taken.
 
   The caller must ensure the `:crypto` application is available,
   see `digest_contents/1`.

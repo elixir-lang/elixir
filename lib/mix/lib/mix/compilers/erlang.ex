@@ -5,7 +5,7 @@
 defmodule Mix.Compilers.Erlang do
   @moduledoc false
 
-  @manifest_vsn 2
+  @manifest_vsn 3
 
   @typedoc """
   Options for `compile/6`.
@@ -27,11 +27,15 @@ defmodule Mix.Compilers.Erlang do
   all if `force` is `true`) and removing files that no longer have
   a source, while keeping the `manifest` up to date.
 
+  A pair is stale if its source changed since it was last compiled.
+  Sources are tracked by size, modification time, and digest, so
+  changes are detected even if a source is replaced by an older file.
+
   ## Options
 
     * `:all_warnings` - a flag to disable showing all previous warnings
 
-    * `:force` - forces compilation regardless of modification times
+    * `:force` - forces compilation regardless of changes
 
     * `:parallel` - a mapset of files to compile in parallel
 
@@ -96,32 +100,52 @@ defmodule Mix.Compilers.Erlang do
   end
 
   @doc false
+  # Compiles the given `{src, dest, deps}` entries, where deps are other
+  # files dest depends on (such as headers). The source and deps of each
+  # entry are stored in the manifest and dest is compiled if they change.
   def compile_entries(manifest, mappings, src_ext, dest_ext, opts, callback) do
     # Get the previous entries from the manifest
     timestamp = System.os_time(:second)
-    {entries, old_cache_key} = read_manifest_and_cache_key(manifest)
-    old_entries = entries
+    {entries, old_cache_key, snapshots} = read_manifest_and_cache_key(manifest)
+    old_entries = Map.new(entries, &{elem(&1, 0), &1})
+    cwd = File.cwd!()
 
-    # If forced or the cache key changed, all entries are stale
-    stale =
+    mappings =
+      for {src, dest, deps} <- mappings do
+        {dest, {src, Enum.map([src | deps], &Path.relative_to(&1, cwd))}}
+      end
+
+    files = for {_dest, {_src, files}} <- mappings, file <- files, uniq: true, do: file
+
+    # If forced or the cache key changed, all entries and files are stale
+    {stale, changed} =
       if opts[:force] || opts[:cache_key] != old_cache_key do
-        for {_status, src, dest} <- mappings, do: {src, dest}
+        {mappings, Map.from_keys(files, true)}
       else
-        for {:stale, src, dest} <- mappings, do: {src, dest}
+        changed = changed_files(files, snapshots)
+
+        stale =
+          Enum.filter(mappings, fn {dest, {_src, files}} ->
+            stale_entry?(Map.get(old_entries, dest), files, changed)
+          end)
+
+        {stale, changed}
       end
 
     # Files to remove are the ones in the manifest but they no longer have a source
-    removed =
-      for {dest, _} <- entries, not List.keymember?(mappings, dest, 2), do: dest
+    dests = Map.new(mappings)
+    removed = for {dest, _, _} <- entries, not is_map_key(dests, dest), do: dest
 
     # Remove manifest entries with no source
     Enum.each(removed, &File.rm/1)
     verbose = opts[:verbose]
 
     # Clear stale and removed files from manifest
+    stale_dests = Map.new(stale)
+
     entries =
-      Enum.reject(entries, fn {dest, _warnings} ->
-        dest in removed || List.keymember?(stale, dest, 1)
+      Enum.filter(entries, fn {dest, _warnings, _files} ->
+        is_map_key(dests, dest) and not is_map_key(stale_dests, dest)
       end)
 
     if Keyword.get(opts, :all_warnings, true), do: show_warnings(entries)
@@ -131,6 +155,17 @@ defmodule Mix.Compilers.Erlang do
     else
       Mix.Utils.compiling_n(length(stale), src_ext)
       Mix.Project.ensure_structure()
+      Mix.ensure_application!(:crypto)
+
+      # We snapshot changed files before compiling, so any change made
+      # during compilation is picked up in the next run. Unchanged files
+      # keep their snapshots, as they may be used by entries which are
+      # not recompiled (while all entries using changed files are stale).
+      snapshots =
+        changed
+        |> Map.keys()
+        |> Mix.Utils.snapshot_files(cwd)
+        |> Enum.reduce(snapshots, &Map.put(&2, elem(&1, 0), &1))
 
       # Let's prepend the newly created path so compiled files
       # can be accessed still during compilation (for behaviours
@@ -142,7 +177,7 @@ defmodule Mix.Compilers.Erlang do
         case opts[:parallel] || false do
           true -> {stale, []}
           false -> {[], stale}
-          parallel -> Enum.split_with(stale, fn {source, _target} -> source in parallel end)
+          parallel -> Enum.split_with(stale, fn {_dest, {src, _}} -> src in parallel end)
         end
 
       serial_results = Enum.map(serial, &do_compile(&1, callback, timestamp, verbose))
@@ -162,7 +197,8 @@ defmodule Mix.Compilers.Erlang do
       # Only store the new cache key on success, so failed files are
       # recompiled in the next run
       cache_key = if status == :ok, do: opts[:cache_key], else: old_cache_key
-      write_manifest(manifest, entries ++ new_entries, cache_key, timestamp)
+      snapshots = Map.take(snapshots, files)
+      write_manifest(manifest, entries ++ new_entries, cache_key, snapshots, timestamp)
 
       # Return status and diagnostics
       warnings = manifest_warnings(entries) ++ to_diagnostics(warnings, :warning)
@@ -171,8 +207,8 @@ defmodule Mix.Compilers.Erlang do
         lazy_modules_diff = fn ->
           {changed, added} =
             stale
-            |> Enum.map(&elem(&1, 1))
-            |> Enum.split_with(fn dest -> List.keymember?(old_entries, dest, 0) end)
+            |> Enum.map(&elem(&1, 0))
+            |> Enum.split_with(&is_map_key(old_entries, &1))
 
           modules_diff(added, changed, removed, timestamp)
         end
@@ -203,7 +239,7 @@ defmodule Mix.Compilers.Erlang do
   def clean(manifest) do
     contents = read_manifest(manifest)
     File.rm(manifest)
-    Enum.each(contents, fn {file, _} -> File.rm(file) end)
+    Enum.each(contents, fn {file, _, _} -> File.rm(file) end)
   end
 
   @doc """
@@ -249,24 +285,41 @@ defmodule Mix.Compilers.Erlang do
 
     for file <- files do
       module = module_from_artifact(file)
-      target = Path.join(dest_dir, module <> "." <> to_string(dest_ext))
-
-      if Mix.Utils.stale?([file], [target]) do
-        {:stale, file, target}
-      else
-        {:ok, file, target}
-      end
+      {file, Path.join(dest_dir, module <> "." <> to_string(dest_ext)), []}
     end
+  end
+
+  # Returns the given files that are new or changed. Each file is
+  # checked once, even if used by several entries (such as headers).
+  defp changed_files(files, snapshots) do
+    if snapshots != %{} do
+      Mix.ensure_application!(:crypto)
+    end
+
+    for file <- files, changed_file?(Map.get(snapshots, file)), into: %{}, do: {file, true}
+  end
+
+  defp changed_file?(nil), do: true
+  defp changed_file?(snapshot), do: Mix.Utils.stale_snapshot?(snapshot)
+
+  # An entry is stale if it was not compiled, if its files are not the
+  # same (for example, a header was removed or resolves to a different
+  # file), if its output is missing, or if any of its files changed
+  defp stale_entry?(nil, _files, _changed), do: true
+
+  defp stale_entry?({dest, _warnings, old_files}, files, changed) do
+    old_files != files or not File.exists?(dest) or Enum.any?(files, &is_map_key(changed, &1))
   end
 
   defp module_from_artifact(artifact) do
     artifact |> Path.basename() |> Path.rootname()
   end
 
-  # The manifest file contains a list of {dest, warnings} tuples
-  # and the cache key used by the compiler
+  # The manifest file contains a list of {dest, warnings, files} tuples,
+  # where files are the source and deps of dest, the cache key used by
+  # the compiler, and a map with the snapshots of all files
   defp read_manifest(file) do
-    {entries, _cache_key} = read_manifest_and_cache_key(file)
+    {entries, _cache_key, _snapshots} = read_manifest_and_cache_key(file)
     entries
   end
 
@@ -274,25 +327,28 @@ defmodule Mix.Compilers.Erlang do
     try do
       file |> File.read!() |> :erlang.binary_to_term()
     rescue
-      _ -> {[], nil}
+      _ -> {[], nil, %{}}
     else
-      {@manifest_vsn, data, cache_key} when is_list(data) -> {data, cache_key}
-      _ -> {[], nil}
+      {@manifest_vsn, data, cache_key, snapshots} when is_list(data) ->
+        {data, cache_key, snapshots}
+
+      _ ->
+        {[], nil, %{}}
     end
   end
 
-  defp write_manifest(file, entries, cache_key, timestamp) do
+  defp write_manifest(file, entries, cache_key, snapshots, timestamp) do
     File.mkdir_p!(Path.dirname(file))
-    File.write!(file, :erlang.term_to_binary({@manifest_vsn, entries, cache_key}))
+    File.write!(file, :erlang.term_to_binary({@manifest_vsn, entries, cache_key, snapshots}))
     File.touch!(file, timestamp)
   end
 
-  defp do_compile({input, output}, callback, timestamp, verbose) do
+  defp do_compile({output, {input, files}}, callback, timestamp, verbose) do
     case callback.(input, output) do
       {:ok, _, warnings} ->
         File.touch!(output, timestamp)
         verbose && Mix.shell().info("Compiled #{input}")
-        {:ok, [{output, warnings}], warnings, []}
+        {:ok, [{output, warnings, files}], warnings, []}
 
       {:error, errors, warnings} ->
         {:error, [], warnings, errors}
@@ -323,7 +379,7 @@ defmodule Mix.Compilers.Erlang do
   end
 
   defp manifest_warnings(entries) do
-    Enum.flat_map(entries, fn {_, warnings} ->
+    Enum.flat_map(entries, fn {_, warnings, _} ->
       to_diagnostics(warnings, :warning)
     end)
   end
@@ -345,7 +401,7 @@ defmodule Mix.Compilers.Erlang do
   end
 
   defp show_warnings(entries) do
-    for {_, warnings} <- entries,
+    for {_, warnings, _} <- entries,
         {file, issues} <- warnings,
         {location, module, message} <- issues do
       message = "#{file}:#{location_to_string(location)} warning: #{module.format_error(message)}"

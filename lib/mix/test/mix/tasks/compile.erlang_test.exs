@@ -10,7 +10,7 @@ defmodule Mix.Tasks.Compile.ErlangTest do
 
   defmacro position(line, column), do: {line, column}
 
-  @compile {:no_warn_undefined, [:custom, :transformed, :macro]}
+  @compile {:no_warn_undefined, [:custom, :transformed, :macro, :header, :other_header]}
 
   setup config do
     erlc_options = Map.get(config, :erlc_options, [])
@@ -228,13 +228,77 @@ defmodule Mix.Tasks.Compile.ErlangTest do
     end)
   end
 
+  test "recompiles files when headers change" do
+    in_fixture("compile_erlang", fn ->
+      # src/header.erl uses the header in src, src/other/other_header.erl the one in include
+      File.write!("src/header.hrl", "-define(VALUE, 1).\n")
+      File.write!("include/header.hrl", "-define(VALUE, include).\n")
+      File.mkdir_p!("src/other")
+
+      for {path, module} <- [
+            {"src/header.erl", "header"},
+            {"src/other/other_header.erl", "other_header"}
+          ] do
+        File.write!(path, """
+        -module(#{module}).
+        -export([value/0]).
+        -include("header.hrl").
+        value() -> ?VALUE.
+        """)
+      end
+
+      assert Mix.Tasks.Compile.Erlang.run([]) == {:ok, []}
+      assert :header.value() == 1
+      assert :other_header.value() == :include
+
+      # Replaced by an older one
+      File.write!("src/header.hrl", "-define(VALUE, 22).\n")
+      File.touch!("src/header.hrl", {{2010, 1, 1}, {0, 0, 0}})
+
+      assert Mix.Tasks.Compile.Erlang.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled src/header.erl"]}
+      refute_received {:mix_shell, :info, ["Compiled src/other/other_header.erl"]}
+      assert :header.value() == 22
+
+      # Changed with the same size in the same second as the .beam
+      %{mtime: mtime} = File.stat!("_build/dev/lib/sample/ebin/header.beam", time: :posix)
+      File.write!("src/header.hrl", "-define(VALUE, 33).\n")
+      File.touch!("src/header.hrl", mtime)
+
+      assert Mix.Tasks.Compile.Erlang.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled src/header.erl"]}
+      refute_received {:mix_shell, :info, ["Compiled src/other/other_header.erl"]}
+      assert :header.value() == 33
+
+      # Removed, so it resolves to the one in include
+      File.rm!("src/header.hrl")
+
+      assert Mix.Tasks.Compile.Erlang.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled src/header.erl"]}
+      refute_received {:mix_shell, :info, ["Compiled src/other/other_header.erl"]}
+      assert :header.value() == :include
+      assert Mix.Tasks.Compile.Erlang.run([]) == {:noop, []}
+
+      # Removed, so it no longer resolves
+      File.rm!("include/header.hrl")
+
+      capture_io(fn ->
+        assert {:error, diagnostics} = Mix.Tasks.Compile.Erlang.run([])
+        assert Enum.any?(diagnostics, &(&1.message =~ ~s(can't find include file "header.hrl")))
+      end)
+    end)
+  end
+
   test "recompiles files when their parse transforms change" do
     in_fixture("compile_erlang", fn ->
+      File.write!("include/transform.hrl", "-define(VALUE, 1).\n")
+
       File.write!("src/transform.erl", """
       -module(transform).
       -export([parse_transform/2]).
+      -include("transform.hrl").
       parse_transform(Forms, _) ->
-          Forms ++ [{function, 99, value, 0, [{clause, 99, [], [], [{integer, 99, 1}]}]}].
+          Forms ++ [{function, 99, value, 0, [{clause, 99, [], [], [{integer, 99, ?VALUE}]}]}].
       """)
 
       File.write!("src/transformed.erl", """
@@ -249,8 +313,9 @@ defmodule Mix.Tasks.Compile.ErlangTest do
       File.write!("src/transform.erl", """
       -module(transform).
       -export([parse_transform/2]).
+      -include("transform.hrl").
       parse_transform(Forms, _) ->
-          Forms ++ [{function, 99, value, 0, [{clause, 99, [], [], [{integer, 99, 2}]}]}].
+          Forms ++ [{function, 99, value, 0, [{clause, 99, [], [], [{integer, 99, ?VALUE + 1}]}]}].
       """)
 
       ensure_touched("src/transform.erl", "_build/dev/lib/sample/ebin/transform.beam")
@@ -260,6 +325,16 @@ defmodule Mix.Tasks.Compile.ErlangTest do
       assert_received {:mix_shell, :info, ["Compiled src/transformed.erl"]}
       refute_received {:mix_shell, :info, ["Compiled src/b.erl"]}
       assert :transformed.value() == 2
+
+      # Changing a header of the parse transform also recompiles
+      File.write!("include/transform.hrl", "-define(VALUE, 10).\n")
+      File.touch!("include/transform.hrl", {{2010, 1, 1}, {0, 0, 0}})
+
+      assert Mix.Tasks.Compile.Erlang.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled src/transform.erl"]}
+      assert_received {:mix_shell, :info, ["Compiled src/transformed.erl"]}
+      refute_received {:mix_shell, :info, ["Compiled src/b.erl"]}
+      assert :transformed.value() == 11
     end)
   end
 

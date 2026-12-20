@@ -53,6 +53,20 @@ defmodule Mix.Tasks.Compile.LeexTest do
     end)
   end
 
+  test "recompiles sources replaced by older ones" do
+    in_fixture("compile_leex", fn ->
+      assert Mix.Tasks.Compile.Leex.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled src/test_ok.xrl"]}
+
+      File.write!("src/test_ok.xrl", File.read!("src/test_ok.xrl") <> "\n")
+      File.touch!("src/test_ok.xrl", {{2010, 1, 1}, {0, 0, 0}})
+
+      assert Mix.Tasks.Compile.Leex.run(["--verbose"]) == {:ok, []}
+      assert_received {:mix_shell, :info, ["Compiled src/test_ok.xrl"]}
+      assert Mix.Tasks.Compile.Leex.run(["--verbose"]) == {:noop, []}
+    end)
+  end
+
   test "removes old artifact files" do
     in_fixture("compile_leex", fn ->
       assert Mix.Tasks.Compile.Leex.run([]) == {:ok, []}
