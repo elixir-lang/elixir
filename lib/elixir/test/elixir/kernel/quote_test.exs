@@ -28,6 +28,58 @@ defmodule Kernel.QuoteTest do
              {:bar, [keep: {__ENV__.file, line}], [1, 2, 3]}
   end
 
+  test "keep file of code from other files in definitions" do
+    Code.compile_string(
+      """
+      defmodule Kernel.QuoteTest.KeepFile do
+        defmacro defkeep(name, do: body) do
+          quote location: :keep do
+            def unquote(name)() do
+              :erlang.put(:key, :value)
+              unquote(body)
+            end
+          end
+        end
+      end
+      """,
+      "keep_file.ex"
+    )
+
+    [{user, _}] =
+      Code.compile_string(
+        """
+        defmodule Kernel.QuoteTest.KeepFileUser do
+          require Kernel.QuoteTest.KeepFile
+
+          Kernel.QuoteTest.KeepFile.defkeep :run do
+            if :erlang.get(:key),
+              do: :erlang.node()
+          end
+
+          @definition Module.get_definition(__MODULE__, {:run, 0})
+          def definition, do: @definition
+        end
+        """,
+        "keep_file_user.ex"
+      )
+
+    {:v1, :def, _, [{meta, [], [], {:__block__, _, [put, written]}}]} = user.definition()
+
+    assert meta[:file] == {"keep_file.ex", 4}
+    assert {{:., _, [:erlang, :put]}, [line: 5], _} = put
+
+    assert {:case, case_meta, [_, [do: [_, {:->, clause_meta, [_, node]}]]]} = written
+    assert case_meta[:file] == "keep_file_user.ex" and case_meta[:line] == 5
+    assert clause_meta[:file] == "keep_file_user.ex" and clause_meta[:line] == 5
+    assert {{:., _, [:erlang, :node]}, node_meta, []} = node
+    assert node_meta[:file] == "keep_file_user.ex" and node_meta[:line] == 6
+  after
+    :code.purge(Kernel.QuoteTest.KeepFile)
+    :code.delete(Kernel.QuoteTest.KeepFile)
+    :code.purge(Kernel.QuoteTest.KeepFileUser)
+    :code.delete(Kernel.QuoteTest.KeepFileUser)
+  end
+
   test "fixed line" do
     assert quote(line: 3, do: bar(1, 2, 3)) == {:bar, [line: 3], [1, 2, 3]}
     assert quote(line: false, do: bar(1, 2, 3)) == {:bar, [], [1, 2, 3]}

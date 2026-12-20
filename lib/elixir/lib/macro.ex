@@ -116,6 +116,11 @@ defmodule Macro do
       the compiler, each variable is identified by the combination of either
       `name` and `metadata[:counter]`, or `name` and `context`.
 
+    * `:file` - The file of the AST node, relative to the current directory, in
+      definitions from `quote/2` with the option `location: :keep`. It is set
+      on nodes from another file than the definition, such as code the caller
+      gave to the macro, and their `:line` is a line in that file.
+
     * `:from_brackets` - Used to determine whether a call to `Access.get/3` is from
       bracket syntax.
 
