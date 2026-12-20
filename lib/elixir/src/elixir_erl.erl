@@ -11,7 +11,7 @@
 -define(typespecs, 'Elixir.Kernel.Typespec').
 
 checker_version() ->
-  elixir_checker_v13.
+  elixir_checker_v14.
 
 %% debug_info callback
 
