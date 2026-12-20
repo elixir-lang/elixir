@@ -3033,7 +3033,20 @@ defmodule Module.Types.Descr do
   # Each DNF line is a single cons cell minus some cons cells. A cell whose
   # tail is the list closure of its head prints as non_empty_list/1,2 and,
   # when the empty list is also present, a proper one prints as list/1.
+  #
+  # A line whose tail is not a stored tail intersects several of them. Such a
+  # tail may unfold into a cons cell with the same tail, so the literals are
+  # printed instead, as for recursive tuples and maps.
   defp list_to_quoted(bdd, empty?, recur, opts) do
+    list_lines_to_quoted(bdd, empty?, recur, opts)
+  catch
+    :list_literals ->
+      top = {:non_empty_list, [], [{:term, [], []}, {:term, [], []}]}
+      quoted = boolean_to_quoted(bdd, top, &list_literal_to_quoted(&1, recur, opts))
+      if empty?, do: [{:empty_list, [], []} | quoted], else: quoted
+  end
+
+  defp list_lines_to_quoted(bdd, empty?, recur, opts) do
     {unions, list_rendered?} =
       bdd
       |> list_product_bdd()
@@ -3045,7 +3058,7 @@ defmodule Module.Types.Descr do
               not empty?(bare_intersection(tail, neg_tail))
           end)
 
-        case list_line_arguments(head, tail, negs, recur, opts) do
+        case list_line_arguments(head, tail, bdd, negs, recur, opts) do
           :empty ->
             {acc, list_rendered?}
 
@@ -3079,7 +3092,7 @@ defmodule Module.Types.Descr do
   # A negated list whose element type contains the positive one only removes
   # the lists ending in its base, so it is subtracted from the positive base.
   # Lists with any base are kept as they are, which reads better.
-  defp list_line_arguments(head, tail, negs, recur, opts) do
+  defp list_line_arguments(head, tail, bdd, negs, recur, opts) do
     case list_pair_base(head, tail) do
       {:ok, base} when negs == [] ->
         {:non_empty_list, list_canonical_to_quoted(head, base, recur, opts), negs}
@@ -3092,7 +3105,15 @@ defmodule Module.Types.Descr do
         end
 
       :error ->
-        {:list_cons, [recur.(head, opts), recur.(tail, opts)], negs}
+        tails =
+          for {pos, _} <- bdd_to_dnf(bdd),
+              bdd_leaf(:closed, [_, stored]) <- :lists.reverse(pos),
+              do: stored
+
+        case Enum.find(tails, &(&1 == tail or equal?(&1, tail))) do
+          nil -> throw(:list_literals)
+          stored -> {:list_cons, [recur.(head, opts), recur.(stored, opts)], negs}
+        end
     end
   end
 

@@ -997,6 +997,32 @@ defmodule Module.Types.RecursiveTest do
                """
     end
 
+    test "terminates on an intersection of list closures" do
+      # The tail of the intersection is an intersection of two different
+      # list closures, which unfolds into a cons cell with the same tail.
+      left = non_empty_list(opt_union(integer(), atom()))
+      right = non_empty_list(opt_union(integer(), binary()), list(term()))
+
+      assert to_quoted_string(bare_intersection(left, right)) ==
+               "list_cons(integer(), list(atom() or integer()))"
+
+      assert to_quoted_string(opt_intersection(left, right)) =~ "list_cons(integer(), "
+
+      # A tail which is not equal to a stored one prints as an intersection
+      left = non_empty_list(opt_union(integer(), atom()), opt_union(atom([:a]), list(term())))
+      right = non_empty_list(opt_union(integer(), binary()), opt_union(atom([:b]), list(term())))
+
+      assert to_quoted_string(bare_intersection(left, right)) ==
+               """
+               non_empty_list(atom() or integer(), :a or list(term())) and
+                 non_empty_list(binary() or integer(), :b or list(term()))\
+               """
+
+      left = non_empty_list(list(integer()))
+      right = non_empty_list(list(atom()), list(term()))
+      assert to_quoted_string(opt_intersection(left, right)) =~ "list_cons(empty_list(), "
+    end
+
     test "preserves the list element type in another tuple field" do
       node = recursive(:x, %{x: {:or, atom([nil]), {:tuple, [{:var, :x}]}}})
       endings = bare_negation(non_empty_list(term(), term()))
