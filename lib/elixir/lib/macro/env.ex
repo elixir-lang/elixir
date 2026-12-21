@@ -30,6 +30,8 @@ defmodule Macro.Env do
 
   The `Macro.Env` struct contains the following fields:
 
+    * `call_meta` - the metadata of the macro call being expanded when the
+      environment is a macro's `__CALLER__/0`, an empty list otherwise
     * `context` - the context of the environment; it can be `nil`
       (default context), `:guard` (inside a guard) or `:match` (inside a match)
     * `context_modules` - a list of modules defined in the current context
@@ -54,6 +56,7 @@ defmodule Macro.Env do
 
   """
 
+  @type call_meta :: Macro.metadata()
   @type context :: :match | :guard | nil
   @type context_modules :: [module]
   @type file :: binary
@@ -109,6 +112,7 @@ defmodule Macro.Env do
   @type t :: %{
           __struct__: __MODULE__,
           aliases: aliases,
+          call_meta: call_meta,
           context: context,
           context_modules: context_modules,
           file: file,
@@ -126,6 +130,7 @@ defmodule Macro.Env do
 
   fields = [
     aliases: [],
+    call_meta: [],
     context: nil,
     context_modules: [],
     file: "nofile",
@@ -658,7 +663,7 @@ defmodule Macro.Env do
         :elixir_dispatch.check_deprecated(:macro, meta, receiver, name, arity, env)
       end
 
-      quoted = expander.(:elixir_dispatch.stop_generated(args), env)
+      quoted = expander.(:elixir_dispatch.stop_generated(args), %{env | call_meta: meta})
       next = :elixir_module.next_counter(env.module)
 
       {quoted, _vars} =

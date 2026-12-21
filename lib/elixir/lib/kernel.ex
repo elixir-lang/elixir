@@ -1999,6 +1999,17 @@ defmodule Kernel do
     {:case, extra ++ meta, args}
   end
 
+  # The column of the macro call `env` is the caller of, as metadata.
+  defp call_column(env) do
+    case :lists.keyfind(:column, 1, call_meta(env)) do
+      {:column, _} = column -> [column]
+      false -> []
+    end
+  end
+
+  defp call_meta(%{call_meta: meta}), do: meta
+  defp call_meta(_env), do: []
+
   defp x_is_false_or_nil do
     quote generated: true do
       :erlang.orelse(:erlang."=:="(x, false), :erlang."=:="(x, nil))
@@ -2031,7 +2042,7 @@ defmodule Kernel do
   @doc guard: true
   defmacro left or right do
     case __CALLER__.context do
-      nil -> build_boolean_check(:or, left, true, right)
+      nil -> build_boolean_check(:or, left, true, right, __CALLER__)
       :match -> invalid_match!(:or)
       :guard -> quote(do: :erlang.orelse(unquote(left), unquote(right)))
     end
@@ -2062,13 +2073,13 @@ defmodule Kernel do
   @doc guard: true
   defmacro left and right do
     case __CALLER__.context do
-      nil -> build_boolean_check(:and, left, right, false)
+      nil -> build_boolean_check(:and, left, right, false, __CALLER__)
       :match -> invalid_match!(:and)
       :guard -> quote(do: :erlang.andalso(unquote(left), unquote(right)))
     end
   end
 
-  defp build_boolean_check(operator, check, true_clause, false_clause) do
+  defp build_boolean_check(operator, check, true_clause, false_clause, env) do
     bools =
       quote do
         false -> unquote(false_clause)
@@ -2081,7 +2092,7 @@ defmodule Kernel do
       end
 
     annotate_case(
-      [optimize_boolean: true, type_check: {:case, operator}],
+      [optimize_boolean: true, type_check: {:case, operator}] ++ call_column(env),
       {:case, [], [check, [do: bools ++ error]]}
     )
   end
@@ -4066,16 +4077,16 @@ defmodule Kernel do
 
   """
   defmacro if(condition, clauses) do
-    build_if(condition, clauses)
+    build_if(condition, clauses, __CALLER__)
   end
 
-  defp build_if(condition, do: do_clause) do
-    build_if(condition, do: do_clause, else: nil)
+  defp build_if(condition, [do: do_clause], env) do
+    build_if(condition, [do: do_clause, else: nil], env)
   end
 
-  defp build_if(condition, do: do_clause, else: else_clause) do
+  defp build_if(condition, [do: do_clause, else: else_clause], env) do
     annotate_case(
-      [optimize_boolean: true, type_check: {:case, :if}],
+      [optimize_boolean: true, type_check: {:case, :if}] ++ call_column(env),
       quote do
         case unquote(condition) do
           x when unquote(x_is_false_or_nil()) -> unquote(else_clause)
@@ -4085,7 +4096,7 @@ defmodule Kernel do
     )
   end
 
-  defp build_if(_condition, _arguments) do
+  defp build_if(_condition, _arguments, _env) do
     raise ArgumentError,
           "invalid or duplicate keys for if, only \"do\" and an optional \"else\" are permitted"
   end
@@ -4116,16 +4127,16 @@ defmodule Kernel do
 
   """
   defmacro unless(condition, clauses) do
-    build_unless(condition, clauses)
+    build_unless(condition, clauses, __CALLER__)
   end
 
-  defp build_unless(condition, do: do_clause) do
-    build_unless(condition, do: do_clause, else: nil)
+  defp build_unless(condition, [do: do_clause], env) do
+    build_unless(condition, [do: do_clause, else: nil], env)
   end
 
-  defp build_unless(condition, do: do_clause, else: else_clause) do
+  defp build_unless(condition, [do: do_clause, else: else_clause], env) do
     annotate_case(
-      [optimize_boolean: true, type_check: {:case, :unless}],
+      [optimize_boolean: true, type_check: {:case, :unless}] ++ call_column(env),
       quote do
         case unquote(condition) do
           x when unquote(x_is_false_or_nil()) -> unquote(do_clause)
@@ -4135,7 +4146,7 @@ defmodule Kernel do
     )
   end
 
-  defp build_unless(_condition, _arguments) do
+  defp build_unless(_condition, _arguments, _env) do
     raise ArgumentError,
           "invalid or duplicate keys for unless, " <>
             "only \"do\" and an optional \"else\" are permitted"
@@ -4410,7 +4421,7 @@ defmodule Kernel do
     assert_no_match_or_guard_scope(__CALLER__.context, "&&")
 
     annotate_case(
-      [type_check: {:case, :&&}],
+      [type_check: {:case, :&&}] ++ call_column(__CALLER__),
       quote do
         case unquote(left) do
           x when unquote(x_is_false_or_nil()) ->
@@ -4453,7 +4464,7 @@ defmodule Kernel do
     assert_no_match_or_guard_scope(__CALLER__.context, "||")
 
     annotate_case(
-      [type_check: {:case, :||}],
+      [type_check: {:case, :||}] ++ call_column(__CALLER__),
       quote do
         case unquote(left) do
           x when unquote(x_is_false_or_nil()) ->

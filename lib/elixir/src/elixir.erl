@@ -199,8 +199,9 @@ start_cli() ->
 
 %% EVAL HOOKS
 
-env_for_eval(#{'__struct__' := 'Elixir.Macro.Env', lexical_tracker := Pid} = Env) when map_size(Env) == 15 ->
+env_for_eval(#{'__struct__' := 'Elixir.Macro.Env', lexical_tracker := Pid} = Env) when map_size(Env) == 16 ->
   NewEnv = Env#{
+    call_meta := [],
     context := nil,
     macro_aliases := [],
     versioned_vars := #{}

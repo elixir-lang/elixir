@@ -89,7 +89,7 @@ taint_count(Module) ->
 
 cache_env(#{line := Line, module := Module} = E) ->
   {Set, _} = data_tables(Module),
-  Cache = elixir_env:reset_vars(E#{line := nil}),
+  Cache = elixir_env:reset_vars(E#{line := nil, call_meta := []}),
   PrevKey = ets:lookup_element(Set, ?cache_key, 2),
 
   Pos =
@@ -545,7 +545,7 @@ expand_callback(Line, M, F, Args, Acc, Fun) ->
   case elixir_dispatch:expand_require(Meta, M, F, Arity, E, true) of
     {macro, M, Expander} ->
       elixir_dispatch:check_deprecated(macro, Meta, M, F, Arity, E),
-      Quoted = Expander(Args, {Line, S, E}),
+      Quoted = Expander(Args, {Meta, S, E}),
 
       try
         Counter = next_counter(?key(E, module)),

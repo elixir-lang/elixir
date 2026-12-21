@@ -310,6 +310,39 @@ defmodule Kernel.ExpansionTest do
     end
   end
 
+  describe "Kernel call positions" do
+    defp expand_source(source) do
+      source
+      |> Code.string_to_quoted!(columns: true)
+      |> Macro.expand_once(__ENV__)
+    end
+
+    test "if, unless, &&, ||, and, or give their case the call's column" do
+      assert {:case, meta, _} = expand_source("if x do\n  y()\nelse\n  :none\nend")
+      assert meta[:column] == 1
+
+      assert {:case, meta, _} = expand_source("  unless x, do: :yes")
+      assert meta[:column] == 3
+
+      assert {:case, meta, _} = expand_source("x && :yes")
+      assert meta[:column] == 3
+
+      assert {:case, meta, _} = expand_source("x || :no")
+      assert meta[:column] == 3
+
+      assert {:case, meta, _} = expand_source("x and :yes")
+      assert meta[:column] == 3
+
+      assert {:case, meta, _} = expand_source("x or :no")
+      assert meta[:column] == 3
+    end
+
+    test "quoted calls have no column" do
+      assert {:case, meta, _} = Macro.expand_once(quote(do: if(x, do: :yes, else: :no)), __ENV__)
+      refute Keyword.has_key?(meta, :column)
+    end
+  end
+
   describe "environment macros" do
     test "__MODULE__" do
       assert expand(quote(do: __MODULE__)) == __MODULE__

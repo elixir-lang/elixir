@@ -17,6 +17,7 @@ new() ->
     module => nil,                                    %% the current module
     file => <<"nofile">>,                             %% the current filename
     line => 1,                                        %% the current line
+    call_meta => [],                                  %% the metadata of the macro call
     function => nil,                                  %% the current function
     context => nil,                                   %% can be match, guard or nil
     aliases => [],                                    %% a list of aliases by new -> old names
@@ -34,6 +35,8 @@ trace(Event, #{tracers := Tracers} = E) ->
   [ok = Tracer:trace(Event, E) || Tracer <- Tracers],
   ok.
 
+to_caller({Meta, #elixir_ex{vars={Read, _}}, Env}) when is_list(Meta) ->
+  Env#{line := ?line(Meta), call_meta := Meta, versioned_vars := Read};
 to_caller({Line, #elixir_ex{vars={Read, _}}, Env}) ->
   Env#{line := Line, versioned_vars := Read};
 to_caller(#{'__struct__' := 'Elixir.Macro.Env'} = Env) ->
