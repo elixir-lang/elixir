@@ -116,8 +116,9 @@ defmodule Macro do
       the compiler, each variable is identified by the combination of either
       `name` and `metadata[:counter]`, or `name` and `context`.
 
-    * `:file` - The file of the AST node, relative to the current directory, in
-      definitions from `quote/2` with the option `location: :keep`. It is set
+    * `:file` - The file of the AST node in definitions from `quote/2` with the
+      option `location: :keep`, relative to the current directory unless the
+      `:relative_paths` compiler option is `false`. It is set
       on nodes from another file than the definition, such as code the caller
       gave to the macro, and their `:line` is a line in that file. Diagnostics
       and the Erlang annotations of such nodes use this file.
