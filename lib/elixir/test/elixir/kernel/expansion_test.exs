@@ -3330,7 +3330,8 @@ defmodule Kernel.ExpansionTest do
         :elixir_expand.expand(expr, :elixir_env.env_to_ex(env), env)
       end)
 
-    env = :elixir_env.to_caller({env.line, scope, env})
+    caller = :elixir_env.to_caller({[line: env.line], scope, env})
+    env = %{caller | call_meta: env.call_meta}
     {clean_meta(expr, to_clean), env}
   end
 end

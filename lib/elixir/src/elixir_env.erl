@@ -35,10 +35,8 @@ trace(Event, #{tracers := Tracers} = E) ->
   [ok = Tracer:trace(Event, E) || Tracer <- Tracers],
   ok.
 
-to_caller({Meta, #elixir_ex{vars={Read, _}}, Env}) when is_list(Meta) ->
+to_caller({Meta, #elixir_ex{vars={Read, _}}, Env}) ->
   Env#{line := ?line(Meta), call_meta := Meta, versioned_vars := Read};
-to_caller({Line, #elixir_ex{vars={Read, _}}, Env}) ->
-  Env#{line := Line, versioned_vars := Read};
 to_caller(#{'__struct__' := 'Elixir.Macro.Env'} = Env) ->
   Env.
 
