@@ -56,6 +56,10 @@ defmodule Kernel.QuoteTest do
               do: :erlang.node()
           end
 
+          Kernel.QuoteTest.KeepFile.defkeep :ast do
+            quote do: ^x
+          end
+
           @definition Module.get_definition(__MODULE__, {:run, 0})
           def definition, do: @definition
         end
@@ -73,6 +77,8 @@ defmodule Kernel.QuoteTest do
     assert clause_meta[:file] == "keep_file_user.ex" and clause_meta[:line] == 5
     assert {{:., _, [:erlang, :node]}, node_meta, []} = node
     assert node_meta[:file] == "keep_file_user.ex" and node_meta[:line] == 6
+
+    assert {:^, [], [{:x, [], _}]} = user.ast()
   after
     :code.purge(Kernel.QuoteTest.KeepFile)
     :code.delete(Kernel.QuoteTest.KeepFile)

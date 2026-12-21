@@ -681,23 +681,24 @@ generated(Meta, #elixir_quote{generated=false}) -> Meta.
 keep(Meta, #elixir_quote{file=nil, line=Line}) ->
   line(Meta, Line);
 keep(Meta, #elixir_quote{file=File, line=true}) ->
-  case lists:keytake(line, 1, Meta) of
+  MetaNoFile = keydelete(file, Meta),
+  case lists:keytake(line, 1, MetaNoFile) of
     {value, {line, Line}, MetaNoLine} ->
       [{keep, {File, Line}} | MetaNoLine];
     false ->
-      [{keep, {File, 0}} | Meta]
+      [{keep, {File, 0}} | MetaNoFile]
   end;
 keep(Meta, #elixir_quote{file=File, line=false}) ->
-  [{keep, {File, 0}} | keydelete(line, Meta)];
+  [{keep, {File, 0}} | keydelete(file, keydelete(line, Meta))];
 keep(Meta, #elixir_quote{file=File, line=Line}) ->
-  [{keep, {File, Line}} | keydelete(line, Meta)].
+  [{keep, {File, Line}} | keydelete(file, keydelete(line, Meta))].
 
 line(Meta, true) ->
   Meta;
 line(Meta, false) ->
-  keydelete(line, Meta);
+  keydelete(file, keydelete(line, Meta));
 line(Meta, Line) ->
-  keystore(line, Meta, Line).
+  keystore(line, keydelete(file, Meta), Line).
 
 reverse_improper([H | T], Acc) -> reverse_improper(T, [H | Acc]);
 reverse_improper([], Acc) -> Acc;
