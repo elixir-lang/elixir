@@ -45,7 +45,8 @@ defmodule Macro.EnvTest do
     assert __ENV__.call_meta == []
 
     {:macro, _, expand} = expand_import(__ENV__, [line: 7, column: 3], :call_meta, 1)
-    assert expand.([], [:arg]) == [line: 7, column: 3]
+    assert expand.([line: 7, column: 3], [:arg]) == [line: 7, column: 3]
+    assert expand.([], [:arg]) == []
   end
 
   test "prune_compile_info" do

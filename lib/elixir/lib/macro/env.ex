@@ -549,7 +549,8 @@ defmodule Macro.Env do
   If the import points to a macro, it returns a tuple
   with the module and a function that expands the macro.
   The function expects the metadata to be attached to the
-  expansion and the arguments of the macro.
+  expansion, which the macro also receives as `call_meta`
+  in `__CALLER__`, and the arguments of the macro.
 
   If the import points to a function, it returns a tuple
   with the module and the function name.
@@ -624,7 +625,8 @@ defmodule Macro.Env do
   If the require points to a macro and the module has been
   required, it returns a tuple with the module and a function
   that expands the macro. The function expects the metadata
-  to be attached to the expansion and the arguments of the macro.
+  to be attached to the expansion, which the macro also receives
+  as `call_meta` in `__CALLER__`, and the arguments of the macro.
   The appropriate `:remote_macro` compiler tracing event will
   be emitted if a macro is found (note a `:remote_function`
   event is not emitted in `:error` cases).
@@ -663,7 +665,9 @@ defmodule Macro.Env do
         :elixir_dispatch.check_deprecated(:macro, meta, receiver, name, arity, env)
       end
 
-      quoted = expander.(:elixir_dispatch.stop_generated(args), %{env | call_meta: meta})
+      quoted =
+        expander.(:elixir_dispatch.stop_generated(args), %{env | call_meta: expansion_meta})
+
       next = :elixir_module.next_counter(env.module)
 
       {quoted, _vars} =

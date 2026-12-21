@@ -314,7 +314,7 @@ defmodule Kernel.ExpansionTest do
     defp expand_source(source) do
       source
       |> Code.string_to_quoted!(columns: true)
-      |> Macro.expand_once(__ENV__)
+      |> expand()
     end
 
     test "if, unless, &&, ||, and, or give their case the call's column" do
@@ -338,7 +338,14 @@ defmodule Kernel.ExpansionTest do
     end
 
     test "quoted calls have no column" do
-      assert {:case, meta, _} = Macro.expand_once(quote(do: if(x, do: :yes, else: :no)), __ENV__)
+      assert {:case, meta, _} = expand(quote(do: if(x, do: :yes, else: :no)))
+      refute Keyword.has_key?(meta, :column)
+    end
+
+    test "Macro.expand_once/2 gives the case neither the call's line nor its column" do
+      quoted = Code.string_to_quoted!("\nx && :yes", columns: true)
+      assert {:case, meta, _} = Macro.expand_once(quoted, __ENV__)
+      refute Keyword.has_key?(meta, :line)
       refute Keyword.has_key?(meta, :column)
     end
   end
