@@ -2000,15 +2000,12 @@ defmodule Kernel do
   end
 
   # The column of the macro call `env` is the caller of, as metadata.
-  defp call_column(env) do
-    case :lists.keyfind(:column, 1, call_meta(env)) do
+  defp call_column(%{call_meta: meta}) do
+    case :lists.keyfind(:column, 1, meta) do
       {:column, _} = column -> [column]
       false -> []
     end
   end
-
-  defp call_meta(%{call_meta: meta}), do: meta
-  defp call_meta(_env), do: []
 
   defp x_is_false_or_nil do
     quote generated: true do
