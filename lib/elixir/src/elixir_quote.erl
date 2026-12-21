@@ -116,17 +116,12 @@ linify_with_context_counter(ContextMeta, Var, Exprs) when is_list(ContextMeta) -
   Generated = keyfind(generated, ContextMeta) == {generated, true},
 
   %% Nodes without a line get the line of the call and, when the
-  %% call has one, its file.
+  %% call has one, all nodes get its file.
   Fun = case keyfind(file, ContextMeta) of
     _ when Line =:= 0 ->
       fun(Meta) -> Meta end;
     {file, File} when is_binary(File) ->
-      fun(Meta) ->
-        case lists:keymember(line, 1, Meta) of
-          true -> Meta;
-          false -> [{line, Line} | keynew(file, Meta, File)]
-        end
-      end;
+      fun(Meta) -> keynew(file, keynew(line, Meta, Line), File) end;
     _ ->
       fun(Meta) -> keynew(line, Meta, Line) end
   end,

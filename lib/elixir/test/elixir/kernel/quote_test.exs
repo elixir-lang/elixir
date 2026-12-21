@@ -40,6 +40,10 @@ defmodule Kernel.QuoteTest do
             end
           end
         end
+
+        defmacro self_at_caller_line do
+          quote line: __CALLER__.line, do: :erlang.self()
+        end
       end
       """,
       "keep_file.ex"
@@ -60,8 +64,15 @@ defmodule Kernel.QuoteTest do
             quote do: ^x
           end
 
+          Kernel.QuoteTest.KeepFile.defkeep :self do
+            Kernel.QuoteTest.KeepFile.self_at_caller_line()
+          end
+
           @definition Module.get_definition(__MODULE__, {:run, 0})
           def definition, do: @definition
+
+          @self_definition Module.get_definition(__MODULE__, {:self, 0})
+          def self_definition, do: @self_definition
         end
         """,
         "keep_file_user.ex"
@@ -79,6 +90,10 @@ defmodule Kernel.QuoteTest do
     assert node_meta[:file] == "keep_file_user.ex" and node_meta[:line] == 6
 
     assert {:^, [], [{:x, [], _}]} = user.ast()
+
+    {:v1, :def, _, [{_, [], [], {:__block__, _, [_, self]}}]} = user.self_definition()
+    assert {{:., _, [:erlang, :self]}, self_meta, []} = self
+    assert self_meta[:file] == "keep_file_user.ex" and self_meta[:line] == 14
   after
     :code.purge(Kernel.QuoteTest.KeepFile)
     :code.delete(Kernel.QuoteTest.KeepFile)
