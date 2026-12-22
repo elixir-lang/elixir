@@ -609,7 +609,7 @@ escape_env_entries(Meta, #elixir_ex{vars={Read, _}}, Env0) ->
     _ -> Env0#{lexical_tracker := nil, tracers := []}
   end,
 
-  Env1#{versioned_vars := escape_map(Read), line := ?line(Meta)}.
+  Env1#{versioned_vars := escape_map(Read), line := ?line(Meta), column := elixir_utils:get_column(Meta)}.
 
 escape_map(Map) -> {'%{}', [], lists:sort(maps:to_list(Map))}.
 

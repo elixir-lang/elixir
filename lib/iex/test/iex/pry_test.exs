@@ -208,11 +208,11 @@ defmodule IEx.PryTest do
              x + y
              """) == """
              next? = true
-             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 1})
+             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 1, column: nil})
              x = 123
-             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 2})
+             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 2, column: nil})
              y = 456
-             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 3})
+             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 3, column: nil})
              x + y\
              """
     end
@@ -224,9 +224,9 @@ defmodule IEx.PryTest do
              x + y
              """) == """
              next? = true
-             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 1})
+             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 1, column: nil})
              (x = 123) && (y = 456)
-             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 3})
+             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 3, column: nil})
              x + y\
              """
     end
@@ -237,10 +237,10 @@ defmodule IEx.PryTest do
              x + y
              """) == """
              next? = true
-             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 1})
+             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 1, column: nil})
              x = 123
              y = 456
-             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 2})
+             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 2, column: nil})
              x + y\
              """
     end
@@ -252,10 +252,10 @@ defmodule IEx.PryTest do
              x + y
              """) == """
              next? = true
-             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 1})
+             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 1, column: nil})
              x = 123
              y = 456
-             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 3})
+             next? = IEx.Pry.__next__(next?, binding(), %{env | line: 3, column: nil})
              x + y\
              """
     end

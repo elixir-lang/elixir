@@ -1883,7 +1883,7 @@ defmodule Module do
         "#{kind} #{name}/#{arity} is private, " <>
           "@doc attribute is always discarded for private functions/macros/types"
 
-      IO.warn(message, %{env | line: line})
+      IO.warn(message, %{env | line: line, column: nil})
     end
   end
 
@@ -1911,7 +1911,7 @@ defmodule Module do
               def #{name}(...)
           '''
 
-          IO.warn(message, %{env | line: line})
+          IO.warn(message, %{env | line: line, column: nil})
         end
 
         signature = merge_signatures(current_sign, signature, 1)

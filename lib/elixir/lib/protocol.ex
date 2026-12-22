@@ -978,7 +978,7 @@ defmodule Protocol do
   end
 
   defp warn(message, env, line) when is_integer(line) do
-    IO.warn(message, %{env | line: line})
+    IO.warn(message, %{env | line: line, column: nil})
   end
 
   def __before_compile__(env) do

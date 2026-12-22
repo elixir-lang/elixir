@@ -89,7 +89,7 @@ taint_count(Module) ->
 
 cache_env(#{line := Line, module := Module} = E) ->
   {Set, _} = data_tables(Module),
-  Cache = elixir_env:reset_vars(E#{line := nil}),
+  Cache = elixir_env:reset_vars(E#{line := nil, column := nil}),
   PrevKey = ets:lookup_element(Set, ?cache_key, 2),
 
   Pos =
@@ -106,7 +106,7 @@ cache_env(#{line := Line, module := Module} = E) ->
 
 get_cached_env({Module, {Line, Pos}}) ->
   {Set, _} = data_tables(Module),
-  (ets:lookup_element(Set, {cache_env, Pos}, 2))#{line := Line};
+  (ets:lookup_element(Set, {cache_env, Pos}, 2))#{line := Line, column := nil};
 get_cached_env(Env) ->
   Env.
 
@@ -509,7 +509,7 @@ eval_form(Line, Module, DataBag, Block, Vars, Prune, E) ->
       compiled -> elixir_compiler:compile(Block, Vars, [no_bool_opt, no_ssa_opt], E)
     end,
   elixir_overridable:store_not_overridden(Module),
-  EV = (elixir_env:reset_vars(EE))#{line := Line},
+  EV = (elixir_env:reset_vars(EE))#{line := Line, column := nil},
   EC = eval_callbacks(Line, DataBag, before_compile, [EV], EV),
   elixir_overridable:store_not_overridden(Module),
   {Value, maybe_prune_versioned_vars(Prune, Vars, ExS, E), EC}.
@@ -545,7 +545,7 @@ expand_callback(Line, M, F, Args, Acc, Fun) ->
   case elixir_dispatch:expand_require(Meta, M, F, Arity, E, true) of
     {macro, M, Expander} ->
       elixir_dispatch:check_deprecated(macro, Meta, M, F, Arity, E),
-      Quoted = Expander(Args, {Line, S, E}),
+      Quoted = Expander(Args, {Meta, S, E}),
 
       try
         Counter = next_counter(?key(E, module)),

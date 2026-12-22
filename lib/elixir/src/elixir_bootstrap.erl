@@ -22,7 +22,8 @@
 'MACRO-defmacro'(Caller, Call, Expr) -> define(Caller, defmacro, Call, Expr).
 'MACRO-defmacrop'(Caller, Call, Expr) -> define(Caller, defmacrop, Call, Expr).
 
-'MACRO-defmodule'({Line, _S, _E} = _Caller, Alias, [{do, Block}]) ->
+'MACRO-defmodule'({Meta, _S, _E} = _Caller, Alias, [{do, Block}]) ->
+  Line = elixir_utils:get_line(Meta),
   Escaped = elixir_quote:escape(Block, escape, false),
   Args = [[{line, Line}], Alias, Escaped, [], false, env()],
   {{'.', [], [elixir_module, compile]}, [], Args}.
@@ -39,7 +40,8 @@
    {defmodule, 2},
    {defp, 2}].
 
-define({Line, _S, #{module := Module} = E}, Kind, Call, Expr) ->
+define({Meta, _S, #{module := Module} = E}, Kind, Call, Expr) ->
+  Line = elixir_utils:get_line(Meta),
   UC = elixir_quote:has_unquotes(Call),
   UE = elixir_quote:has_unquotes(Expr),
 
