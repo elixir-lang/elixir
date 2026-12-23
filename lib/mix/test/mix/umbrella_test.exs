@@ -562,6 +562,120 @@ defmodule Mix.UmbrellaTest do
     end)
   end
 
+  test "infers signatures again after runtime path dependency changes" do
+    in_fixture("umbrella_dep/deps/umbrella/apps", fn ->
+      Mix.Project.in_project(:bar, "bar", fn _ ->
+        File.write!("../foo/lib/foo.ex", """
+        defmodule Foo do
+          def foo, do: :atom
+        end
+        """)
+
+        # Bar infers its signature from Foo
+        File.write!("lib/bar.ex", """
+        defmodule Bar do
+          def bar, do: Foo.foo()
+        end
+        """)
+
+        File.write!("lib/direct.ex", """
+        defmodule Bar.Direct do
+          def direct, do: Foo.foo() + 1
+        end
+        """)
+
+        # Bar.Through depends only on Bar
+        File.write!("lib/through.ex", """
+        defmodule Bar.Through do
+          def through, do: Bar.bar() + 1
+        end
+        """)
+
+        compile = fn ->
+          Mix.Task.clear()
+
+          ExUnit.CaptureIO.capture_io(:stderr, fn ->
+            assert {:ok, _} = Mix.Task.run("compile", ["--verbose"])
+          end)
+        end
+
+        output = compile.()
+        assert output =~ "Bar.Direct.direct/0"
+        assert output =~ "Bar.Through.through/0"
+        assert_received {:mix_shell, :info, ["Compiled lib/bar.ex"]}
+
+        File.write!("../foo/lib/foo.ex", """
+        defmodule Foo do
+          def foo, do: 1
+        end
+        """)
+
+        ensure_touched("../foo/lib/foo.ex", "_build/dev/lib/bar/.mix/compile.elixir")
+        output = compile.()
+        refute output =~ "Bar.Direct.direct/0"
+        refute output =~ "Bar.Through.through/0"
+        refute_received {:mix_shell, :info, ["Compiled lib/bar.ex"]}
+
+        File.write!("../foo/lib/foo.ex", """
+        defmodule Foo do
+          def foo, do: :atom
+        end
+        """)
+
+        ensure_touched("../foo/lib/foo.ex", "_build/dev/lib/bar/.mix/compile.elixir")
+        output = compile.()
+        assert output =~ "Bar.Direct.direct/0"
+        assert output =~ "Bar.Through.through/0"
+        refute_received {:mix_shell, :info, ["Compiled lib/bar.ex"]}
+      end)
+    end)
+  end
+
+  test "discards signatures without debug info after runtime path dependency changes" do
+    in_fixture("umbrella_dep/deps/umbrella/apps", fn ->
+      Mix.Project.in_project(:bar, "bar", fn _ ->
+        File.write!("../foo/lib/foo.ex", """
+        defmodule Foo do
+          def foo, do: :atom
+        end
+        """)
+
+        File.write!("lib/bar.ex", """
+        defmodule Bar do
+          @compile {:debug_info, false}
+          def bar, do: Foo.foo()
+        end
+        """)
+
+        Mix.Task.run("compile", [])
+        assert {:infer, _, _} = checker_signature("_build/dev/lib/bar/ebin/Elixir.Bar.beam")
+
+        File.write!("../foo/lib/foo.ex", """
+        defmodule Foo do
+          def foo, do: 1
+        end
+        """)
+
+        ensure_touched("../foo/lib/foo.ex", "_build/dev/lib/bar/.mix/compile.elixir")
+        Mix.Task.clear()
+
+        output =
+          ExUnit.CaptureIO.capture_io(:stderr, fn ->
+            assert {:ok, _} = Mix.Task.run("compile", [])
+          end)
+
+        assert output =~ "cannot infer the signatures of Bar again"
+        assert checker_signature("_build/dev/lib/bar/ebin/Elixir.Bar.beam") == :none
+      end)
+    end)
+  end
+
+  defp checker_signature(path) do
+    {:ok, {Bar, [{~c"ExCk", chunk}]}} = :beam_lib.chunks(String.to_charlist(path), [~c"ExCk"])
+    {_version, %{exports: [{{:bar, 0}, %{sig: sig}}]}} = :erlang.binary_to_term(chunk)
+    sig
+  end
+
   test "tracks the same config files from the umbrella root and from children" do
     in_fixture("umbrella_dep/deps/umbrella", fn ->
       File.write!("apps/foo/mix.exs", """

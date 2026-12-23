@@ -34,7 +34,56 @@ defmodule Module.Types do
   @no_infer [behaviour_info: 1]
 
   @doc false
-  def infer(module, file, attrs, defs, used_private, env, {_, cache}) do
+  def infer(module, file, attrs, defs, used_private, env, cache) do
+    {types, private, context, stack, finder} =
+      infer_definitions(module, file, attrs, defs, env, cache)
+
+    %{local_sigs: reachable_sigs} = context
+
+    # Now traverse all used privates to find any other private that have been used by them.
+    context =
+      %{local_sigs: used_sigs} =
+      for fun_arity <- used_private, reduce: context do
+        context ->
+          {_kind, _inferred, context} = local_handler([], fun_arity, stack, context, finder)
+          context
+      end
+
+    {unreachable, _context} =
+      Enum.reduce(private, {[], context}, fn
+        {fun_arity, kind, meta, _clauses}, {unreachable, context} ->
+          warn_unused_def(fun_arity, kind, meta, used_sigs, env)
+
+          # Find anything undefined within unused functions
+          {_kind, _inferred, context} = local_handler([], fun_arity, stack, context, finder)
+
+          # defp is reachable if used, defmacrop only if directly invoked
+          private_sigs = if kind == :defp, do: used_sigs, else: reachable_sigs
+
+          if is_map_key(private_sigs, fun_arity) do
+            {unreachable, context}
+          else
+            {[fun_arity | unreachable], context}
+          end
+      end)
+
+    {types, unreachable}
+  end
+
+  # Infers the signatures of public functions of an already compiled module.
+  # Private functions are only traversed when invoked, as they were already
+  # checked for usage during compilation.
+  @doc false
+  def infer_signatures(module, file, attrs, defs, cache) do
+    env = :elixir_env.new()
+
+    {types, _private, _context, _stack, _finder} =
+      infer_definitions(module, file, attrs, defs, env, cache)
+
+    types
+  end
+
+  defp infer_definitions(module, file, attrs, defs, env, {_, cache}) do
     # We don't care about inferring signatures for protocols,
     # those will be replaced anyway. There is also nothing to
     # infer if there is no cache system, we only do traversals.
@@ -72,9 +121,10 @@ defmodule Module.Types do
 
     stack = stack(:infer, file, module, {:__info__, 1}, env, cache, handler)
 
-    # In case there are loops, the other we traverse matters,
-    # so we sort the definitions for determinism
-    {types, private, %{local_sigs: reachable_sigs} = context} =
+    # In case there are loops, the order we traverse matters,
+    # so we sort the definitions for determinism. Macros are traversed
+    # too, so signatures are the same whenever they are inferred.
+    {types, private, context} =
       for {fun_arity, kind, meta, _clauses} = def <- Enum.sort(defs),
           reduce: {[], [], context()} do
         {types, private, context} when kind in [:def, :defmacro] ->
@@ -95,34 +145,7 @@ defmodule Module.Types do
           {types, [def | private], context}
       end
 
-    # Now traverse all used privates to find any other private that have been used by them.
-    context =
-      %{local_sigs: used_sigs} =
-      for fun_arity <- used_private, reduce: context do
-        context ->
-          {_kind, _inferred, context} = local_handler([], fun_arity, stack, context, finder)
-          context
-      end
-
-    {unreachable, _context} =
-      Enum.reduce(private, {[], context}, fn
-        {fun_arity, kind, meta, _clauses}, {unreachable, context} ->
-          warn_unused_def(fun_arity, kind, meta, used_sigs, env)
-
-          # Find anything undefined within unused functions
-          {_kind, _inferred, context} = local_handler([], fun_arity, stack, context, finder)
-
-          # defp is reachable if used, defmacrop only if directly invoked
-          private_sigs = if kind == :defp, do: used_sigs, else: reachable_sigs
-
-          if is_map_key(private_sigs, fun_arity) do
-            {unreachable, context}
-          else
-            {[fun_arity | unreachable], context}
-          end
-      end)
-
-    {Map.new(types), unreachable}
+    {Map.new(types), private, context, stack, finder}
   end
 
   defp infer_mode(kind, infer_signatures?) do
