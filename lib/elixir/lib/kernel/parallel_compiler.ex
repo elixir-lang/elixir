@@ -27,7 +27,9 @@ defmodule Kernel.ParallelCompiler do
           each_module: (Path.t(), module(), binary() -> term()),
           each_deadlock: (-> [Path.t()]),
           each_cycle: (-> {:compile, [Path.t()], [Code.diagnostic(:warning)]}
-                          | {:runtime, [{module(), Path.t()}], [Code.diagnostic(:warning)]}),
+                          | {:runtime, [{module(), Path.t()}], [Code.diagnostic(:warning)]}
+                          | {:runtime, [{module(), Path.t()}], [{module(), Path.t()}],
+                             [Code.diagnostic(:warning)]}),
           long_compilation_threshold: pos_integer(),
           long_verification_threshold: pos_integer(),
           verification: boolean(),
@@ -190,6 +192,11 @@ defmodule Kernel.ParallelCompiler do
         further module files to compile
       * `{:runtime, modules, warnings}` - to stop compilation and verify the list
         of `{module, path}` pairs because dependent modules have changed
+      * `{:runtime, reinfer, modules, warnings}` (since v1.22.0) - to stop compilation,
+        infer the signatures of the `{module, path}` pairs in `reinfer` again
+        (writing them to disk), and then verify both `reinfer` and `modules`.
+        Use it when modules from other applications have changed, as signatures
+        may be inferred from them
 
     * `:long_compilation_threshold` - the timeout (in seconds) to check for files
       taking too long to compile. For each file that exceeds the threshold, the
@@ -460,12 +467,23 @@ defmodule Kernel.ParallelCompiler do
 
   ## Verification
 
-  defp verify_modules(result, compile_warnings, dependent_modules, state) do
+  defp verify_modules(result, compile_warnings, reinfer, dependent_modules, state) do
     modules = write_module_binaries(result, state.output, state)
     profile(state, "after compile callback", state.after_compile)
 
+    # Signatures are written to disk, so we infer them regardless of verification
+    if reinfer != [] do
+      profile(
+        state,
+        fn -> "inference of #{length(reinfer)} modules" end,
+        fn -> Module.ParallelChecker.reinfer(state.checker, reinfer, state.beam_timestamp) end
+      )
+    end
+
     {runtime_warnings, errors} =
       if state.verification? do
+        dependent_modules = reinfer ++ dependent_modules
+
         profile(
           state,
           fn ->
@@ -606,13 +624,18 @@ defmodule Kernel.ParallelCompiler do
     state = cycle_timing(result, state)
 
     case cycle_return do
+      {:runtime, reinfer, dependent_modules, extra_warnings} ->
+        state.purge_compiler_modules.()
+        warnings = extra_warnings ++ warnings
+        verify_modules(result, warnings, reinfer, dependent_modules, state)
+
       {:runtime, dependent_modules, extra_warnings} ->
         state.purge_compiler_modules.()
-        verify_modules(result, extra_warnings ++ warnings, dependent_modules, state)
+        verify_modules(result, extra_warnings ++ warnings, [], dependent_modules, state)
 
       {:compile, [], extra_warnings} ->
         state.purge_compiler_modules.()
-        verify_modules(result, extra_warnings ++ warnings, [], state)
+        verify_modules(result, extra_warnings ++ warnings, [], [], state)
 
       {:compile, more, extra_warnings} ->
         spawn_workers(more, %{}, %{}, [], result, extra_warnings ++ warnings, errors, state)
@@ -729,6 +752,7 @@ defmodule Kernel.ParallelCompiler do
     Enum.count(result, &match?({{:module, _}, {binary, _, _, _}} when is_binary(binary), &1))
   end
 
+  defp each_cycle_return({:runtime, _reinfer, _modules, _warnings} = return), do: return
   defp each_cycle_return({kind, modules, warnings}), do: {kind, modules, warnings}
 
   defp each_cycle_return(other) do

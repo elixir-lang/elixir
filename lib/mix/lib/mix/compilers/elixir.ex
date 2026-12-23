@@ -261,7 +261,11 @@ defmodule Mix.Compilers.Elixir do
         # (which are in stale_exports) are verified as changed, so the runtime
         # dependents of modules which no longer exist warn
         changed_modules = Map.merge(stale_modules, stale_exports)
-        compiler_loop(manifest, ready, changed_modules, dest, timestamp, reinfer?, opts, state)
+
+        # Signatures may be inferred from modules in other applications,
+        # so modules which depend on stale modules from them are inferred again
+        reinfer = if reinfer?, do: :all, else: stale_modules
+        compiler_loop(manifest, ready, changed_modules, dest, timestamp, reinfer, opts, state)
       else
         {:ok, %{runtime_warnings: runtime_warnings, compile_warnings: compile_warnings}, state} ->
           %{
@@ -1421,7 +1425,7 @@ defmodule Mix.Compilers.Elixir do
   ## Compiler loop
   # The compiler is invoked in a separate process so we avoid blocking its main loop.
 
-  defp compiler_loop(manifest, stale, stale_modules, dest, timestamp, reinfer?, opts, state) do
+  defp compiler_loop(manifest, stale, stale_modules, dest, timestamp, reinfer, opts, state) do
     ref = make_ref()
     parent = self()
     compilation_threshold = opts[:long_compilation_threshold] || 10
@@ -1441,7 +1445,7 @@ defmodule Mix.Compilers.Elixir do
             compiler_call(parent, ref, {:after_compile, manifest, opts})
           end,
           each_cycle: fn ->
-            compiler_call(parent, ref, {:each_cycle, stale_modules, dest, timestamp, reinfer?})
+            compiler_call(parent, ref, {:each_cycle, stale_modules, dest, timestamp, reinfer})
           end,
           each_deadlock: fn ->
             compiler_call(parent, ref, {:each_deadlock, dest, timestamp})
@@ -1500,8 +1504,8 @@ defmodule Mix.Compilers.Elixir do
         send(pid, {ref, response})
         compiler_loop(ref, pid, state, cwd)
 
-      {^ref, {:each_cycle, stale_modules, dest, timestamp, reinfer?}} ->
-        {response, state} = each_cycle(stale_modules, dest, timestamp, reinfer?, state)
+      {^ref, {:each_cycle, stale_modules, dest, timestamp, reinfer}} ->
+        {response, state} = each_cycle(stale_modules, dest, timestamp, reinfer, state)
         send(pid, {ref, response})
         compiler_loop(ref, pid, state, cwd)
 
@@ -1636,7 +1640,7 @@ defmodule Mix.Compilers.Elixir do
     end
   end
 
-  defp each_cycle(stale_modules, dest, timestamp, reinfer?, state) do
+  defp each_cycle(stale_modules, dest, timestamp, reinfer, state) do
     {ready, state} = next_files(false, dest, timestamp, state)
     %{modules: modules, sources: sources, pending_modules: pending_modules} = state
 
@@ -1644,19 +1648,15 @@ defmodule Mix.Compilers.Elixir do
       ready != [] ->
         {{:compile, ready, []}, state}
 
-      reinfer? ->
+      reinfer == :all ->
         sources =
           Map.new(sources, fn {source_path, source_entry} ->
             {source_path, source(source_entry, runtime_warnings: [])}
           end)
 
-        runtime_paths =
-          Enum.map(pending_modules, fn {mod, _} ->
-            {mod, Path.join(dest, Atom.to_string(mod) <> ".beam")}
-          end)
-
+        reinfer_paths = beam_paths(Map.keys(pending_modules), dest)
         state = %{state | sources: sources}
-        {{:runtime, runtime_paths, []}, state}
+        {{:runtime, reinfer_paths, [], []}, state}
 
       true ->
         # We merge stale_modules (which is a map of %{module => true} that the user changed,
@@ -1666,16 +1666,33 @@ defmodule Mix.Compilers.Elixir do
         # they are considered changed as well.
         changed_protocols = changed_protocols(state.consolidation, modules, pending_modules)
 
+        # Modules which were not compiled but depend on stale modules from other
+        # applications must have their signatures inferred again. Those are also
+        # considered changed, so anything that depends on them is verified again.
+        reinfer_modules =
+          for {_source_path,
+               source(
+                 export_references: export_refs,
+                 runtime_references: runtime_refs,
+                 modules: source_modules
+               )} <- sources,
+              has_any_key?(reinfer, export_refs) or has_any_key?(reinfer, runtime_refs),
+              module <- source_modules,
+              not is_map_key(modules, module),
+              do: module
+
         changed_modules =
           modules
           |> Map.merge(stale_modules)
           |> Map.merge(changed_protocols)
+          |> Map.merge(Map.from_keys(reinfer_modules, true))
 
         # Now we do a simple pass finding anything that directly depends on the modules that
         # changed. We don't need to compute a fixpoint, because now only the directly affected
         # matter. Since references to modules in the same file are not stored, we also check
         # the modules defined by each file against changed protocols, as those are the only
-        # modules that change without their files being compiled again.
+        # modules that change without their files being compiled again (reinferred modules
+        # are found through their references to stale modules).
         {sources, runtime_modules} =
           Enum.reduce(sources, {sources, []}, fn
             {source_path, source_entry}, {acc_sources, acc_modules} ->
@@ -1704,12 +1721,15 @@ defmodule Mix.Compilers.Elixir do
               end
           end)
 
-        runtime_paths =
-          Enum.map(runtime_modules, &{&1, Path.join(dest, Atom.to_string(&1) <> ".beam")})
-
+        reinfer_paths = beam_paths(reinfer_modules, dest)
+        runtime_paths = beam_paths(runtime_modules, dest)
         state = %{state | sources: sources}
-        {{:runtime, runtime_paths, []}, state}
+        {{:runtime, reinfer_paths, runtime_paths, []}, state}
     end
+  end
+
+  defp beam_paths(modules, dest) do
+    Enum.map(modules, &{&1, Path.join(dest, Atom.to_string(&1) <> ".beam")})
   end
 
   defp each_file(file, references, verbose, state, cwd) do

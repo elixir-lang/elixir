@@ -220,6 +220,94 @@ defmodule Module.ParallelChecker do
     {warnings, errors}
   end
 
+  @doc """
+  Infers the signatures of the given `{module, path}` pairs again
+  and writes their updated checker chunks to disk.
+
+  This must be called before `verify/2`, so the new signatures are used.
+  All modules are inferred before any of them is written, so their
+  results do not depend on each other. If a `timestamp` is given, it
+  becomes the modification time of the written files.
+  """
+  @spec reinfer(cache(), [{module(), Path.t()}], term()) :: :ok
+  def reinfer(cache, modules_paths, timestamp \\ nil)
+  def reinfer(_cache, [], _timestamp), do: :ok
+
+  def reinfer(cache, modules_paths, timestamp) do
+    modules_paths
+    |> Task.async_stream(fn {module, path} -> reinfer_module({self(), cache}, module, path) end,
+      ordered: false,
+      timeout: :infinity
+    )
+    # Get all results first to avoid writing files
+    # while we are still doing inference
+    |> Enum.flat_map(fn {:ok, result} -> result end)
+    |> Enum.each(fn {path, binary} ->
+      File.write!(path, binary, [:raw])
+      if timestamp, do: File.touch!(path, timestamp)
+    end)
+  end
+
+  defp reinfer_module(cache, module, path) do
+    with {:ok, binary} <- File.read(path),
+         {:ok, ^module, chunks} <- :beam_lib.all_chunks(binary),
+         {_, chunk} <- List.keyfind(chunks, ~c"ExCk", 0),
+         {@elixir_checker_version, %{exports: exports} = contents} <-
+           :erlang.binary_to_term(chunk),
+         # Protocols are not inferred, their signatures come from consolidation
+         false <- Map.get(contents, :mode) == :protocol do
+      signatures =
+        case reinfer_signatures(cache, module, List.keyfind(chunks, ~c"Dbgi", 0)) do
+          {:ok, signatures} ->
+            signatures
+
+          :error ->
+            if Enum.any?(exports, fn {_, info} -> Map.get(info, :sig, :none) != :none end) do
+              IO.warn(
+                "cannot infer the signatures of #{inspect(module)} again because it " <>
+                  "was compiled without debug info, its signatures will be discarded",
+                []
+              )
+            end
+
+            %{}
+        end
+
+      exports =
+        for {fun_arity, info} <- exports do
+          {fun_arity, %{info | sig: Map.get(signatures, fun_arity, :none)}}
+        end
+
+      if exports == contents.exports do
+        []
+      else
+        contents = %{contents | exports: exports}
+        [{"ExCk", new_chunk}] = :elixir_erl.checker_chunk(contents, [:deterministic])
+
+        {:ok, new_binary} =
+          chunks
+          |> List.keyreplace(~c"ExCk", 0, {~c"ExCk", new_chunk})
+          |> :beam_lib.build_module()
+
+        [{path, new_binary}]
+      end
+    else
+      _ -> []
+    end
+  end
+
+  defp reinfer_signatures(cache, module, {_, dbgi}) do
+    with {:debug_info_v1, backend, data} <- :erlang.binary_to_term(dbgi),
+         {:ok, %{file: file, attributes: attributes, definitions: definitions}} <-
+           backend.debug_info(:elixir_v1, module, data, []) do
+      {:ok, Module.Types.infer_signatures(module, file, attributes, definitions, cache)}
+    else
+      _ -> :error
+    end
+  end
+
+  defp reinfer_signatures(_cache, _module, false), do: :error
+
   defp collect_results(0, warnings, errors, _device) do
     {warnings, errors}
   end
