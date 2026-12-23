@@ -894,10 +894,10 @@ defmodule IEx do
 
   `IEx.break!/2` allows patterns to be given, triggering the
   breakpoint only in some occasions. For example, to trigger
-  the breakpoint only when the first argument starts with the
+  the breakpoint only when the argument starts with the
   "https" string:
 
-      break! URI.parse("https" <> _, _)
+      break! URI.parse("https" <> _)
 
   Only a single break point can be set per function. So if you call
   `IEx.break!` multiple times with different patterns, only the last
