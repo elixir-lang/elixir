@@ -46,14 +46,23 @@ debug_info(_, _, _, _) ->
 %% Builds Erlang AST annotation.
 
 get_ann(Opts) when is_list(Opts) ->
-  get_ann(Opts, false, 0, undefined).
+  get_ann(Opts, false, 0, undefined, undefined).
 
-get_ann([{generated, true} | T], _, Line, Column) -> get_ann(T, true, Line, Column);
-get_ann([{line, Line} | T], Gen, _, Column) when is_integer(Line) -> get_ann(T, Gen, Line, Column);
-get_ann([{column, Column} | T], Gen, Line, _) when is_integer(Column) -> get_ann(T, Gen, Line, Column);
-get_ann([_ | T], Gen, Line, Column) -> get_ann(T, Gen, Line, Column);
-get_ann([], Gen, Line, undefined) -> erl_anno:set_generated(Gen, erl_anno:new(Line));
-get_ann([], Gen, Line, Column) -> erl_anno:set_generated(Gen, erl_anno:new({Line, Column})).
+get_ann([{generated, true} | T], _, Line, Column, File) -> get_ann(T, true, Line, Column, File);
+get_ann([{line, Line} | T], Gen, _, Column, File) when is_integer(Line) -> get_ann(T, Gen, Line, Column, File);
+get_ann([{column, Column} | T], Gen, Line, _, File) when is_integer(Column) -> get_ann(T, Gen, Line, Column, File);
+get_ann([{file, File} | T], Gen, Line, Column, _) when is_binary(File) -> get_ann(T, Gen, Line, Column, File);
+get_ann([_ | T], Gen, Line, Column, File) -> get_ann(T, Gen, Line, Column, File);
+get_ann([], Gen, Line, Column, File) ->
+  Location = case Column of
+    undefined -> Line;
+    _ -> {Line, Column}
+  end,
+  Anno = erl_anno:set_generated(Gen, erl_anno:new(Location)),
+  case File of
+    undefined -> Anno;
+    _ -> erl_anno:set_file(elixir_utils:characters_to_list(File), Anno)
+  end.
 
 %% Converts an Elixir definition to an anonymous function.
 
