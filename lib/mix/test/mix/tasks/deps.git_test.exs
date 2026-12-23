@@ -468,6 +468,34 @@ defmodule Mix.Tasks.DepsGitTest do
     purge([GitRepo, GitRepo.MixProject])
   end
 
+  test "unlocks and updates children on updates" do
+    Mix.Project.push(DepsOnGitApp)
+    [last, first | _] = get_git_repo_revs("git_repo")
+
+    in_fixture("no_mixfile", fn ->
+      # Lock the child to its first revision
+      Mix.Tasks.Deps.Get.run([])
+      lock = Mix.Dep.Lock.read()
+      Mix.Dep.Lock.write(%{lock | git_repo: {:git, fixture_path("git_repo"), first, []}})
+
+      Mix.Task.clear()
+      Mix.State.clear_cache()
+      purge([DepsOnGitRepo.MixProject, GitRepo.MixProject])
+
+      Mix.Tasks.Deps.Get.run([])
+      assert Mix.Dep.Lock.read().git_repo == {:git, fixture_path("git_repo"), first, []}
+
+      Mix.Task.clear()
+      Mix.State.clear_cache()
+      purge([DepsOnGitRepo.MixProject, GitRepo.MixProject])
+
+      Mix.Tasks.Deps.Update.run(["deps_on_git_repo"])
+      assert Mix.Dep.Lock.read().git_repo == {:git, fixture_path("git_repo"), last, []}
+    end)
+  after
+    purge([GitRepo, GitRepo.MixProject])
+  end
+
   test "does not attempt to compile projects that could not be retrieved" do
     in_fixture("no_mixfile", fn ->
       Mix.Project.push(GitErrorApp)

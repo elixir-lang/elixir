@@ -65,8 +65,7 @@ defmodule Mix.Tasks.Deps.Update do
         Mix.Dep.Fetcher.all(Mix.Dep.Lock.read(), %{}, fetch_opts)
 
       rest != [] ->
-        {old, new} = Map.split(Mix.Dep.Lock.read(), to_app_names(rest))
-        Mix.Dep.Fetcher.by_name(rest, old, new, fetch_opts)
+        Mix.Dep.Fetcher.by_name(rest, Mix.Dep.Lock.read(), fetch_opts)
 
       true ->
         Mix.raise(
@@ -74,11 +73,5 @@ defmodule Mix.Tasks.Deps.Update do
             "the --all option to update all dependencies"
         )
     end
-  end
-
-  defp to_app_names(given) do
-    Enum.map(given, fn app ->
-      if is_binary(app), do: String.to_unsafe_atom(app), else: app
-    end)
   end
 end

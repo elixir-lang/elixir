@@ -11,8 +11,8 @@ defmodule Mix.Tasks.Deps.Compile do
   Compiles dependencies.
 
   By default, this task attempts to compile all dependencies.
-  A list of dependencies can be given to compile multiple
-  dependencies in order.
+  A list of dependencies can be given to compile only those
+  dependencies, in dependency order.
 
   This task attempts to detect if the project contains one of
   the following files and act accordingly:

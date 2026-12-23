@@ -25,26 +25,40 @@ defmodule Mix.Dep.Fetcher do
   @doc """
   Fetches the dependencies with the given names and their children recursively.
   """
-  def by_name(names, old_lock, new_lock, opts) do
+  def by_name(given, lock, opts) do
+    names = to_app_names(given)
+    {old_lock, new_lock} = Map.split(lock, names)
     fetcher = fetch_by_name(names, new_lock)
-    result = Mix.Dep.Converger.converge([], new_lock, opts, fetcher)
-    {apps, deps} = do_finalize(result, old_lock, opts)
+
+    {all_deps, {apps, _unlocked}, new_lock} =
+      Mix.Dep.Converger.converge({[], MapSet.new()}, new_lock, opts, fetcher)
+
+    {apps, deps} = do_finalize({all_deps, apps, new_lock}, old_lock, opts)
 
     # Check if all given dependencies are loaded or fail
     _ = Mix.Dep.filter_by_name(names, deps, opts)
     apps
   end
 
-  defp fetch_by_name(given, lock) do
-    names = to_app_names(given)
+  defp fetch_by_name(names, lock) do
+    # We track the destination of all unlocked dependencies,
+    # so we can also unlock the dependencies declared by them
+    fn %Mix.Dep{app: app, from: from, opts: opts} = dep, {acc, unlocked}, new_lock ->
+      cond do
+        # The dependency is in given names or it is a child of one,
+        # so we unlock it and fetch it
+        app in names or MapSet.member?(unlocked, Path.dirname(from)) ->
+          dep = put_in(dep.opts[:lock], nil)
+          {dep, acc, new_lock} = do_fetch(dep, acc, new_lock)
+          {dep, {acc, MapSet.put(unlocked, opts[:dest])}, new_lock}
 
-    fn %Mix.Dep{app: app} = dep, acc, new_lock ->
-      # Only fetch if dependency is in given names or if lock has
-      # been changed for dependency by remote converger or it is new
-      if app in names or lock[app] != new_lock[app] or is_nil(lock[app]) do
-        do_fetch(dep, acc, new_lock)
-      else
-        {dep, acc, new_lock}
+        # The lock has been changed for dependency by remote converger or it is new
+        lock[app] != new_lock[app] or is_nil(lock[app]) ->
+          {dep, acc, new_lock} = do_fetch(dep, acc, new_lock)
+          {dep, {acc, unlocked}, new_lock}
+
+        true ->
+          {dep, {acc, unlocked}, new_lock}
       end
     end
   end
