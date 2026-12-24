@@ -172,7 +172,7 @@ only_defmodule(_) ->
 expand_defmodule({'__block__', _, Exprs}, E) ->
   lists:foldl(fun(Expr, _) -> expand_defmodule(Expr, E) end, nil, Exprs);
 expand_defmodule({defmodule, Meta, [Mod, [{do, Block}]]}, NoLineE) ->
-  E = NoLineE#{line := ?line(Meta)},
+  E = NoLineE#{line := ?line(Meta), column := elixir_utils:get_column(Meta)},
 
   Expanded = case Mod of
     {'__aliases__', AliasMeta, List} ->

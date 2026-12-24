@@ -125,7 +125,7 @@ defmodule IEx.Pry do
     next_pry =
       fn line, _version, _binding ->
         quote do
-          next? = IEx.Pry.__next__(next?, binding(), %{env | line: unquote(line)})
+          next? = IEx.Pry.__next__(next?, binding(), %{env | line: unquote(line), column: nil})
         end
       end
 
@@ -700,7 +700,11 @@ defmodule IEx.Pry do
         end
       end
 
-    annotate_quoted({:__block__, [], [prelude | main_block]}, true, %{env | line: first_line})
+    annotate_quoted({:__block__, [], [prelude | main_block]}, true, %{
+      env
+      | line: first_line,
+        column: nil
+    })
   end
 
   def dbg(ast, options, %Macro.Env{} = env) when is_list(options) do

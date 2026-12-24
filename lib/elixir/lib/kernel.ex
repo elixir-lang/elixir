@@ -1995,8 +1995,13 @@ defmodule Kernel do
 
   ## Implemented in Elixir
 
-  defp annotate_case(extra, {:case, meta, args}) do
+  # The case stands for the macro call, so it also gets the call's column
+  defp annotate_case(extra, %{column: nil}, {:case, meta, args}) do
     {:case, extra ++ meta, args}
+  end
+
+  defp annotate_case(extra, %{column: column}, {:case, meta, args}) do
+    {:case, extra ++ [column: column] ++ meta, args}
   end
 
   defp x_is_false_or_nil do
@@ -2031,7 +2036,7 @@ defmodule Kernel do
   @doc guard: true
   defmacro left or right do
     case __CALLER__.context do
-      nil -> build_boolean_check(:or, left, true, right)
+      nil -> build_boolean_check(:or, left, true, right, __CALLER__)
       :match -> invalid_match!(:or)
       :guard -> quote(do: :erlang.orelse(unquote(left), unquote(right)))
     end
@@ -2062,13 +2067,13 @@ defmodule Kernel do
   @doc guard: true
   defmacro left and right do
     case __CALLER__.context do
-      nil -> build_boolean_check(:and, left, right, false)
+      nil -> build_boolean_check(:and, left, right, false, __CALLER__)
       :match -> invalid_match!(:and)
       :guard -> quote(do: :erlang.andalso(unquote(left), unquote(right)))
     end
   end
 
-  defp build_boolean_check(operator, check, true_clause, false_clause) do
+  defp build_boolean_check(operator, check, true_clause, false_clause, env) do
     bools =
       quote do
         false -> unquote(false_clause)
@@ -2082,6 +2087,7 @@ defmodule Kernel do
 
     annotate_case(
       [optimize_boolean: true, type_check: {:case, operator}],
+      env,
       {:case, [], [check, [do: bools ++ error]]}
     )
   end
@@ -2110,6 +2116,7 @@ defmodule Kernel do
 
     annotate_case(
       [optimize_boolean: true, type_check: {:case, :"!!"}],
+      __CALLER__,
       quote do
         case unquote(value) do
           x when unquote(x_is_false_or_nil()) -> false
@@ -2124,6 +2131,7 @@ defmodule Kernel do
 
     annotate_case(
       [optimize_boolean: true, type_check: {:case, :!}],
+      __CALLER__,
       quote do
         case unquote(value) do
           x when unquote(x_is_false_or_nil()) -> true
@@ -4066,16 +4074,17 @@ defmodule Kernel do
 
   """
   defmacro if(condition, clauses) do
-    build_if(condition, clauses)
+    build_if(condition, clauses, __CALLER__)
   end
 
-  defp build_if(condition, do: do_clause) do
-    build_if(condition, do: do_clause, else: nil)
+  defp build_if(condition, [do: do_clause], env) do
+    build_if(condition, [do: do_clause, else: nil], env)
   end
 
-  defp build_if(condition, do: do_clause, else: else_clause) do
+  defp build_if(condition, [do: do_clause, else: else_clause], env) do
     annotate_case(
       [optimize_boolean: true, type_check: {:case, :if}],
+      env,
       quote do
         case unquote(condition) do
           x when unquote(x_is_false_or_nil()) -> unquote(else_clause)
@@ -4085,7 +4094,7 @@ defmodule Kernel do
     )
   end
 
-  defp build_if(_condition, _arguments) do
+  defp build_if(_condition, _arguments, _env) do
     raise ArgumentError,
           "invalid or duplicate keys for if, only \"do\" and an optional \"else\" are permitted"
   end
@@ -4116,16 +4125,17 @@ defmodule Kernel do
 
   """
   defmacro unless(condition, clauses) do
-    build_unless(condition, clauses)
+    build_unless(condition, clauses, __CALLER__)
   end
 
-  defp build_unless(condition, do: do_clause) do
-    build_unless(condition, do: do_clause, else: nil)
+  defp build_unless(condition, [do: do_clause], env) do
+    build_unless(condition, [do: do_clause, else: nil], env)
   end
 
-  defp build_unless(condition, do: do_clause, else: else_clause) do
+  defp build_unless(condition, [do: do_clause, else: else_clause], env) do
     annotate_case(
       [optimize_boolean: true, type_check: {:case, :unless}],
+      env,
       quote do
         case unquote(condition) do
           x when unquote(x_is_false_or_nil()) -> unquote(do_clause)
@@ -4135,7 +4145,7 @@ defmodule Kernel do
     )
   end
 
-  defp build_unless(_condition, _arguments) do
+  defp build_unless(_condition, _arguments, _env) do
     raise ArgumentError,
           "invalid or duplicate keys for unless, " <>
             "only \"do\" and an optional \"else\" are permitted"
@@ -4411,6 +4421,7 @@ defmodule Kernel do
 
     annotate_case(
       [type_check: {:case, :&&}],
+      __CALLER__,
       quote do
         case unquote(left) do
           x when unquote(x_is_false_or_nil()) ->
@@ -4454,6 +4465,7 @@ defmodule Kernel do
 
     annotate_case(
       [type_check: {:case, :||}],
+      __CALLER__,
       quote do
         case unquote(left) do
           x when unquote(x_is_false_or_nil()) ->
