@@ -44,15 +44,19 @@ defmodule Module.Types.Descr do
                         [:fun, :atom, :tuple, :map, :list]
                     )
 
+  # Subtracted from the key of closed leaves, so they come first in BDDs.
+  # It must keep keys within the VM's small integers (see "BDD helpers").
+  @closed_offset 1 <<< 58
+
   # Remark: those are explicit BDD constructors. The functional constructor is `bdd_leaf_new/2`.
   @fun_top {:negation, %{}}
   @atom_top {:negation, :sets.new(version: 2)}
   @map_top {:erlang.phash2([:open | @fields_new]), :open, @fields_new}
-  @non_empty_list_top {(2 <<< 27) + :erlang.phash2([:term, :term]) - (1 <<< 60), :closed,
+  @non_empty_list_top {(2 <<< 27) + :erlang.phash2([:term, :term]) - @closed_offset, :closed,
                        [:term, :term]}
   @list_closure_key :erlang.phash2(%{})
   @tuple_top {:erlang.phash2([:open | []]), :open, []}
-  @map_empty {:erlang.phash2(@fields_new) - (1 <<< 58), :closed, @fields_new}
+  @map_empty {:erlang.phash2(@fields_new) - @closed_offset, :closed, @fields_new}
 
   defmacrop bdd_leaf(arg1, arg2) do
     quote do
@@ -2812,7 +2816,7 @@ defmodule Module.Types.Descr do
 
   defp list_new(head, tail) do
     hash = :erlang.phash2([list_component_hash(head), list_component_hash(tail)])
-    {(2 <<< 27) + hash - (1 <<< 60), :closed, [head, tail]}
+    {(2 <<< 27) + hash - @closed_offset, :closed, [head, tail]}
   end
 
   defp list_component_hash(%{dynamic: descr}), do: list_component_hash(descr)
@@ -6974,7 +6978,7 @@ defmodule Module.Types.Descr do
   #
   # Sizes are capped at 2^31 - 1 and hashes fit in 27 bits, so keys
   # fit in 58 bits, which keeps all keys within the VM's small integers.
-  @closed_offset 1 <<< 58
+  # See @closed_offset at the top for the offset of closed leaves.
   @max_leaf_size (1 <<< 31) - 1
 
   defp bdd_leaf_new(:closed, arg2),
