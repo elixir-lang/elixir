@@ -351,6 +351,24 @@ defmodule Module.Types.DescrTest do
       assert union == opt_union(tuple([atom(), float()]), tuple([number(), binary()]))
       assert equal?(union, bare_union(tuple([atom(), float()]), tuple([number(), binary()])))
     end
+
+    test "optimizations (recursive lists)" do
+      # Intersecting the elements of homogeneous lists leads back to the same lists
+      nested = fn base -> recursive(:t, %{t: {:or, base, {:list, {:var, :t}}}}) end
+
+      chardata =
+        recursive(:t, %{
+          t: {:or, binary(), {:list, {:or, integer(), {:or, binary(), {:var, :t}}}}}
+        })
+
+      for {left, right} <- [
+            {nested.(atom()), nested.(integer())},
+            {nested.(atom()), nested.(fun())},
+            {chardata, nested.(atom())}
+          ] do
+        assert equal?(opt_intersection(left, right), bare_intersection(left, right))
+      end
+    end
   end
 
   describe "map fields" do
@@ -1216,6 +1234,7 @@ defmodule Module.Types.DescrTest do
             {closed_map([{domain_key(:integer), gradual}]),
              closed_map([{domain_key(:integer), static}]),
              closed_map([{domain_key(:integer), upper_bound}])},
+            {list_cons(gradual, x), list_cons(static, x), list_cons(upper_bound, x)},
             {list(dynamic()), empty_list(), list(term())},
             {non_empty_list(gradual), non_empty_list(static), non_empty_list(upper_bound)},
             {non_empty_list(head, gradual), non_empty_list(head, static),
@@ -1460,6 +1479,16 @@ defmodule Module.Types.DescrTest do
   end
 
   describe "empty?" do
+    test "recursive lists" do
+      ungrounded = recursive(:x, %{x: {:list_cons, integer(), {:var, :x}}})
+
+      grounded =
+        recursive(:x, %{x: {:or, empty_list(), {:list_cons, integer(), {:var, :x}}}})
+
+      assert empty?(ungrounded)
+      assert equal?(grounded, list(integer()))
+    end
+
     test "tuple" do
       assert tuple([none()]) |> empty?()
       assert open_tuple([integer(), none()]) |> empty?()
@@ -2288,6 +2317,52 @@ defmodule Module.Types.DescrTest do
       assert singleton?(opt_union(empty_list(), @disguised_empty_map))
     end
 
+    test "exact list cells" do
+      proper = list_cons(atom([:foo]), empty_list())
+      improper = list_cons(atom([:foo]), atom([:stop]))
+
+      assert singleton?(proper)
+      assert singleton?(improper)
+      assert singleton?(list_cons(proper, list_cons(improper, empty_list())))
+      assert singleton?(tuple([proper]))
+      assert singleton?(closed_map(key: {proper, false}))
+      assert singleton?(dynamic(proper))
+
+      refute singleton?(list_cons(atom([:foo, :bar]), empty_list()))
+      refute singleton?(list_cons(atom([:foo]), term()))
+      refute singleton?(list_cons(none(), empty_list()))
+      refute singleton?(list_cons(atom([:foo]), none()))
+      refute singleton?(opt_union(proper, empty_list()))
+      refute singleton?(opt_union(proper, improper))
+      refute singleton?(opt_union(proper, atom([:other])))
+
+      empty = list_cons(atom([:foo]), none())
+      assert singleton?(opt_union(atom([:value]), empty))
+      assert singleton?(opt_union(empty_list(), empty))
+    end
+
+    test "list exclusions" do
+      a = atom([:a])
+      one_or_more = non_empty_list(a)
+      two_or_more = non_empty_list(a, one_or_more)
+      assert singleton?(opt_difference(one_or_more, two_or_more))
+
+      # Both BDD lines produce the same singleton improper list.
+      a = list_cons(opt_union(integer(), atom([:ok])), atom([:x]))
+      b = list_cons(integer(), atom([:x, :y]))
+      c = list_cons(integer(), opt_union(atom([:x]), binary()))
+      assert singleton?(opt_union(opt_difference(a, b), opt_difference(a, c)))
+    end
+
+    test "recursive list tails are conservatively rejected" do
+      refute singleton?(non_empty_list(atom([:foo])))
+      refute singleton?(list_cons(atom([:foo]), list(atom([:bar]))))
+
+      recursive = recursive(:x, %{x: {:list_cons, atom([:foo]), {:var, :x}}})
+      refute singleton?(recursive)
+      refute singleton?(list_cons(atom([:foo]), recursive))
+    end
+
     test "maps" do
       assert singleton?(empty_map())
       assert singleton?(closed_map(key: {atom([:value]), false}))
@@ -2449,9 +2524,7 @@ defmodule Module.Types.DescrTest do
       assert list_hd(opt_union(dynamic(list(float())), non_empty_list(atom()))) ==
                {:ok, opt_union(dynamic(float()), atom())}
 
-      # If term() is in the tail, it means list(term()) is in the tail
-      # and therefore any term can be returned from hd.
-      assert list_hd(non_empty_list(atom(), term())) == {:ok, term()}
+      assert list_hd(non_empty_list(atom(), term())) == {:ok, atom()}
       assert list_hd(non_empty_list(atom(), opt_negation(list(term(), term())))) == {:ok, atom()}
     end
 
@@ -2510,7 +2583,71 @@ defmodule Module.Types.DescrTest do
       assert list_tl(dynamic(list(integer()))) == {:ok, dynamic(list(integer()))}
 
       assert list_tl(dynamic(list(integer(), atom()))) ==
-               {:ok, dynamic(opt_union(atom(), list(integer(), atom())))}
+               {:ok, dynamic(opt_union(atom(), non_empty_list(integer(), atom())))}
+    end
+
+    test "exact list cells" do
+      tail = list_cons(integer(), empty_list())
+      proper = list_cons(atom([:ok]), tail)
+      improper = list_cons(atom([:ok]), list_cons(integer(), atom([:stop])))
+
+      assert list_hd(proper) == {:ok, atom([:ok])}
+      assert list_tl(proper) == {:ok, tail}
+      assert list_of(proper) == {false, opt_union(atom([:ok]), integer())}
+      assert list_of(improper) == :badproperlist
+      assert empty?(opt_intersection(proper, tuple([atom([:ok]), tail])))
+
+      numeric = list_cons(integer(), atom())
+      assert opt_intersection(list_cons(number(), term()), numeric) |> equal?(numeric)
+      assert opt_difference(numeric, list_cons(number(), term())) |> empty?()
+
+      alternative = list_cons(float(), binary())
+      correlated = opt_union(numeric, alternative)
+      refute subtype?(list_cons(integer(), binary()), correlated)
+
+      negative = opt_difference(list_cons(term(), term()), list_cons(integer(), atom()))
+      refute empty?(negative)
+      assert empty?(opt_intersection(negative, list_cons(integer(), atom())))
+    end
+
+    test "list projections reject empty cells" do
+      for empty <- [none(), tuple([none()]), list_cons(none(), empty_list())],
+          type <- [
+            list_cons(atom([:a]), empty),
+            list_cons(empty, atom([:stop])),
+            non_empty_list(atom([:a]), empty),
+            non_empty_list(empty, atom([:stop]))
+          ] do
+        assert empty?(type)
+        assert list_hd(type) == :badnonemptylist
+        assert list_tl(type) == :badnonemptylist
+        assert list_hd(dynamic(type)) == :badnonemptylist
+        assert list_tl(dynamic(type)) == :badnonemptylist
+      end
+    end
+
+    test "empty static cells do not affect gradual list projections" do
+      proper = list_cons(atom([:b]), empty_list())
+      improper = list_cons(atom([:c]), atom([:stop]))
+
+      for empty <- [
+            list_cons(atom([:a]), none()),
+            list_cons(none(), atom([:a])),
+            list_cons(atom([:a]), tuple([none()])),
+            non_empty_list(atom([:a]), none())
+          ],
+          type <- [proper, dynamic(proper), opt_union(proper, dynamic(improper))] do
+        with_empty = opt_union(type, empty)
+        assert equal?(type, with_empty)
+
+        assert {:ok, expected_head} = list_hd(type)
+        assert {:ok, actual_head} = list_hd(with_empty)
+        assert equal?(expected_head, actual_head)
+
+        assert {:ok, expected_tail} = list_tl(type)
+        assert {:ok, actual_tail} = list_tl(with_empty)
+        assert equal?(expected_tail, actual_tail)
+      end
     end
 
     test "tuple_fetch" do
@@ -5353,7 +5490,7 @@ defmodule Module.Types.DescrTest do
              |> opt_difference(list(integer()))
              |> opt_difference(list(atom()))
              |> to_quoted_string() ==
-               "non_empty_list(term()) and not (non_empty_list(integer()) or non_empty_list(atom()))"
+               "non_empty_list(term()) and not non_empty_list(atom()) and not non_empty_list(integer())"
 
       assert list(term(), integer()) |> to_quoted_string() ==
                "empty_list() or non_empty_list(term(), integer())"
@@ -5377,10 +5514,10 @@ defmodule Module.Types.DescrTest do
       assert non_empty_list(integer(), opt_union(atom(), empty_list())) |> to_quoted_string() ==
                "non_empty_list(integer(), atom() or empty_list())"
 
-      # The last type may contain lists after differences, which must not be printed
+      # Subtracting proper lists leaves exactly the non-empty improper lists.
       assert opt_difference(non_empty_list(term(), term()), non_empty_list(term()))
              |> to_quoted_string() ==
-               "non_empty_list(term(), not empty_list() and not non_empty_list(term(), term()))"
+               "non_empty_list(term(), term()) and not non_empty_list(term())"
 
       # Test normalization
 
@@ -5401,7 +5538,16 @@ defmodule Module.Types.DescrTest do
              |> to_quoted_string() ==
                "dynamic(empty_list() or non_empty_list(integer(), float() or pid()))"
 
-      # Keep branch exclusions separate
+      list_with_tail =
+        non_empty_list(atom(), opt_union(integer(), empty_list()))
+        |> opt_difference(non_empty_list(atom([:ok]), integer()))
+        |> opt_difference(non_empty_list(atom(), integer()))
+
+      # Check that simplifications occur.
+      assert to_quoted_string(list_with_tail) == "non_empty_list(atom())"
+    end
+
+    test "list unions with branch exclusions" do
       assert list(atom([:a, :b, :c]))
              |> opt_difference(bare_intersection(list(atom([:a, :b])), list(atom([:b, :d]))))
              |> opt_union(bare_intersection(list(atom([:b, :d])), list(atom([:b, :c, :d]))))
@@ -5410,14 +5556,6 @@ defmodule Module.Types.DescrTest do
                (list(:a or :b) and not non_empty_list(:b or :d)) or
                  (list(:a or :b or :c) and not non_empty_list(:a or :b)) or list(:b or :d)\
                """
-
-      list_with_tail =
-        non_empty_list(atom(), opt_union(integer(), empty_list()))
-        |> opt_difference(non_empty_list(atom([:ok]), integer()))
-        |> opt_difference(non_empty_list(atom(), integer()))
-
-      # Check that simplifications occur.
-      assert to_quoted_string(list_with_tail) == "non_empty_list(atom())"
     end
 
     test "list (negation)" do
