@@ -573,6 +573,8 @@ defmodule OptionParserTest do
     assert OptionParser.split(~S[foo\" bar\"]) == ["foo\"", "bar\""]
     assert OptionParser.split(~S[foo "\ bar\""]) == ["foo", "\\ bar\""]
     assert OptionParser.split(~S[foo '\"bar"\'\ ']) == ["foo", "\\\"bar\"'\\ "]
+    assert OptionParser.split(~S[foo ""]) == ["foo", ""]
+    assert OptionParser.split(~S[""]) == [""]
   end
 
   describe "to_argv" do
