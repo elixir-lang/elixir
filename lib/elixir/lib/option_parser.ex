@@ -604,6 +604,9 @@ defmodule OptionParser do
   defp do_split(<<quote, t::binary>>, buffer, acc, nil) when quote in [?", ?'],
     do: do_split(t, buffer, acc, quote)
 
+  # A closing quote at the very end keeps an empty argument
+  defp do_split(<<quote>>, "", acc, quote), do: Enum.reverse(["" | acc])
+
   # If we have a quote and we were inside it, close it
   defp do_split(<<quote, t::binary>>, buffer, acc, quote), do: do_split(t, buffer, acc, nil)
 
