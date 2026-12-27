@@ -80,6 +80,19 @@ defmodule Logger.FormatterTest do
                "module=Logger.Formatter function=compile/1 mfa=Logger.Formatter.compile/1"
     end
 
+    test "prints false metadata values of listed keys and skips missing and nil ones" do
+      {mod, config} =
+        Logger.Formatter.new(
+          format: "$metadata|",
+          metadata: [:cached, :empty, :missing],
+          colors: [enabled: false]
+        )
+
+      event = %{level: :info, msg: {:string, "x"}, meta: %{cached: false, empty: nil}}
+
+      assert IO.chardata_to_string(mod.format(event, config)) == "cached=false |"
+    end
+
     test "handles invalid :time in metadata" do
       {_, formatter} =
         new(

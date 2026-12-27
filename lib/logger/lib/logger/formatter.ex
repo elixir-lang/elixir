@@ -218,8 +218,11 @@ defmodule Logger.Formatter do
 
     meta_list =
       case metadata_keys do
-        :all -> Map.to_list(meta)
-        keys -> for key <- keys, value = compute_meta(key, meta), do: {key, value}
+        :all ->
+          Map.to_list(meta)
+
+        keys ->
+          for key <- keys, value <- [compute_meta(key, meta)], value != nil, do: {key, value}
       end
 
     chardata = format_event(event, truncate)
