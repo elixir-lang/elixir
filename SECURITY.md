@@ -19,6 +19,12 @@ Elixir version | Support
 1.18           | Security patches only
 1.17           | Security patches only
 
+## Untrusted inputs
+
+Elixir does not generally provide guarantees about the time or memory required to process arbitrary input. For example, `JSON.decode/1` may consume an unbounded amount of memory depending on its input. It is your responsibility to enforce appropriate limits, such as restricting the input size upfront, performing the decoding in a separate process with a maximum heap size, or enforcing execution timeouts.
+
+While we welcome private reports of excessive resource consumption so we can assess and address their impact, we generally do not consider such issues to be security vulnerabilities.
+
 ## Announcements
 
 New releases are tagged and published on the [GitHub releases page](https://github.com/elixir-lang/elixir/releases). You may also [consult all disclosed vulnerabilities](https://github.com/elixir-lang/elixir/security) on GitHub.
