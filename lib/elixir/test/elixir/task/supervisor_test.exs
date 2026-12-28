@@ -552,5 +552,58 @@ defmodule Task.SupervisorTest do
       assert MapSet.new(links) == MapSet.new([unused_supervisor, supervisor])
       refute_received _
     end
+
+    test "raises an error if a task terminates while :max_children is reached" do
+      {:ok, supervisor} = Task.Supervisor.start_link(max_children: 1)
+      parent = self()
+
+      # Suspend the supervisor before the second task is requested,
+      # so we control what happens while the request is pending.
+      collection =
+        Stream.map([1, 2], fn
+          1 ->
+            1
+
+          2 ->
+            assert_receive {:running, pid}
+            :ok = :sys.suspend(supervisor)
+            send(parent, {:suspended, pid})
+            2
+        end)
+
+      caller =
+        Task.async(fn ->
+          caller = self()
+
+          fun = fn _ ->
+            send(caller, {:running, self()})
+            Process.sleep(:infinity)
+          end
+
+          assert_raise RuntimeError, ~r/reached the maximum number of tasks/, fn ->
+            supervisor
+            |> Task.Supervisor.async_stream_nolink(collection, fun, max_concurrency: 2)
+            |> Enum.to_list()
+          end
+        end)
+
+      assert_receive {:suspended, pid}
+      wait_until_queued(supervisor)
+
+      # The supervisor will only see the exit after it refuses the second task.
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, _, _, :killed}
+      :ok = :sys.resume(supervisor)
+
+      assert %RuntimeError{} = Task.await(caller)
+    end
+
+    defp wait_until_queued(pid) do
+      if Process.info(pid, :message_queue_len) == {:message_queue_len, 0} do
+        Process.sleep(1)
+        wait_until_queued(pid)
+      end
+    end
   end
 end
