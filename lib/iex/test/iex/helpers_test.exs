@@ -1438,6 +1438,21 @@ defmodule IEx.HelpersTest do
       cleanup_modules([:sample])
     end
 
+    test "raises if Erlang module cannot be loaded" do
+      code = """
+      -module(sample).
+      -on_load(init/0).
+      init() -> error.
+      """
+
+      with_file("sample.erl", code, fn ->
+        message = "could not load module :sample due to reason :on_load_failure"
+        assert_raise ArgumentError, message, fn -> c("sample.erl") end
+      end)
+    after
+      cleanup_modules([:sample])
+    end
+
     test "skips unknown files" do
       assert_raise UndefinedFunctionError, ~r"function :sample.hello/0 is undefined", fn ->
         :sample.hello()

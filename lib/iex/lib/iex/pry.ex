@@ -24,6 +24,8 @@ defmodule IEx.Pry do
           | :missing_debug_info
           | :outdated_debug_info
           | :non_elixir_module
+          | {:load_failed, load_error()}
+  @type load_error :: :badfile | :not_purged | :on_load_failure | :sticky_directory
 
   @doc """
   Callback for `IEx.pry/0`.
@@ -274,6 +276,10 @@ defmodule IEx.Pry do
 
             :unknown_function_arity ->
               "unknown function/macro #{Exception.format_mfa(module, function, arity)}"
+
+            {:load_failed, reason} ->
+              "could not load module #{inspect(module)} with breakpoints " <>
+                "due to reason #{inspect(reason)}"
           end
 
         raise "could not set breakpoint, " <> message
@@ -320,7 +326,9 @@ defmodule IEx.Pry do
   Removes all breakpoints on all modules.
 
   This effectively loads the non-instrumented version of
-  currently instrumented modules into memory.
+  currently instrumented modules into memory. If a module
+  cannot be loaded, its breakpoints are kept but their
+  pending stops are reset to zero.
   """
   @spec remove_breaks :: :ok
   def remove_breaks do
@@ -331,9 +339,11 @@ defmodule IEx.Pry do
   Removes breakpoints in the given module.
 
   This effectively loads the non-instrumented version of
-  the module into memory.
+  the module into memory. If the module cannot be loaded,
+  it returns an error and its breakpoints are kept but
+  their pending stops are reset to zero.
   """
-  @spec remove_breaks(module) :: :ok | {:error, :no_beam_file}
+  @spec remove_breaks(module) :: :ok | {:error, :no_beam_file | {:load_failed, load_error()}}
   def remove_breaks(module) do
     GenServer.call(@server, {:remove_breaks, module}, @timeout)
   end
@@ -374,9 +384,19 @@ defmodule IEx.Pry do
 
     case fetch_elixir_debug_info_with_fa_check(module, fa) do
       {:ok, beam, backend, elixir} ->
+        previous = :ets.lookup(@table, ref)
         true = :ets.insert(@table, {ref, module, fa, condition, breaks})
         entries = :ets.match_object(@table, {:_, module, :_, :_, :_})
-        {:reply, instrument(beam, backend, elixir, ref, entries), counter}
+        reply = instrument(beam, backend, elixir, ref, entries)
+
+        # The previous version of the module is still running,
+        # so restore the breakpoints it was instrumented with.
+        with {:error, _} <- reply do
+          true = :ets.delete(@table, ref)
+          true = :ets.insert(@table, previous)
+        end
+
+        {:reply, reply, counter}
 
       {:error, _} = error ->
         {:reply, error, counter}
@@ -412,25 +432,40 @@ defmodule IEx.Pry do
     {:reply, entries, counter}
   end
 
-  def handle_call(:remove_breaks, _from, _counter) do
-    # Make sure to deinstrument before clearing
-    # up the table to avoid race conditions.
+  def handle_call(:remove_breaks, _from, counter) do
     @table
     |> :ets.match({:_, :"$1", :_, :_, :_})
     |> List.flatten()
     |> Enum.uniq()
-    |> Enum.each(&deinstrument_if_instrumented/1)
+    |> Enum.each(&remove_module_breaks/1)
 
-    true = :ets.delete_all_objects(@table)
-    {:reply, :ok, @initial_counter}
+    # Breakpoints are kept if we fail to deinstrument their modules,
+    # so we can only reset the counter if there are none left.
+    counter = if :ets.info(@table, :size) == 0, do: @initial_counter, else: counter
+    {:reply, :ok, counter}
   end
 
   def handle_call({:remove_breaks, module}, _from, counter) do
+    {:reply, remove_module_breaks(module), counter}
+  end
+
+  defp remove_module_breaks(module) do
     # Make sure to deinstrument before clearing
     # up the table to avoid race conditions.
-    reply = deinstrument_if_instrumented(module)
-    true = :ets.match_delete(@table, {:_, module, :_, :_, :_})
-    {:reply, reply, counter}
+    case deinstrument_if_instrumented(module) do
+      :ok ->
+        true = :ets.match_delete(@table, {:_, module, :_, :_, :_})
+        :ok
+
+      {:error, _} = error ->
+        # Instrumented code expects its breakpoints to be in the table,
+        # so we reset their pending stops instead of removing them.
+        for {ref, _, _, _, _} <- :ets.match_object(@table, {:_, module, :_, :_, :_}) do
+          true = :ets.update_element(@table, ref, {5, 0})
+        end
+
+        error
+    end
   end
 
   defp keep_instrumented(id, module) do
@@ -453,11 +488,18 @@ defmodule IEx.Pry do
   defp deinstrument(module) do
     with [_ | _] = beam <- :code.which(module),
          {:ok, binary} <- File.read(beam) do
-      :code.purge(module)
-      {:module, _} = :code.load_binary(module, beam, binary)
-      :ok
+      load_binary(module, beam, binary)
     else
       _ -> {:error, :no_beam_file}
+    end
+  end
+
+  defp load_binary(module, beam, binary) do
+    :code.purge(module)
+
+    case :code.load_binary(module, beam, binary) do
+      {:module, _} -> :ok
+      {:error, reason} -> {:error, {:load_failed, reason}}
     end
   end
 
@@ -494,11 +536,13 @@ defmodule IEx.Pry do
     map = %{map | attributes: attributes, definitions: definitions}
 
     with {:ok, forms} <- backend.debug_info(:erlang_v1, module, {:elixir_v1, map, specs}, []),
-         {:ok, _, binary, _} <- :compile.noenv_forms(forms, [:return | map.compile_opts]) do
-      :code.purge(module)
-      {:module, _} = :code.load_binary(module, beam, binary)
+         {:ok, _, binary, _} <- :compile.noenv_forms(forms, [:return | map.compile_opts]),
+         :ok <- load_binary(module, beam, binary) do
       {:ok, counter}
     else
+      {:error, {:load_failed, _}} = error ->
+        error
+
       _error ->
         {:error, :recompilation_failed}
     end
