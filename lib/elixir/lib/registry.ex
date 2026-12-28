@@ -1864,12 +1864,25 @@ defmodule Registry.Partition do
   Runs the function with a lock.
   """
   def lock(pid, key, lock) do
-    ref = GenServer.call(pid, {:lock, key}, :infinity)
+    name =
+      case Process.info(pid, :registered_name) do
+        {:registered_name, name} when is_atom(name) -> name
+        _ -> nil
+      end
+
+    {ref, registry, i} = GenServer.call(pid, {:lock, key}, :infinity)
 
     try do
       lock.()
     after
-      send(pid, {:unlock, key, ref})
+      try do
+        :ets.delete(registry, {:lock, i, key})
+      catch
+        :error, :badarg -> :ok
+      end
+
+      target = if name, do: Process.whereis(name) || pid, else: pid
+      send(target, {:unlock, key, ref})
     end
   end
 
@@ -1895,7 +1908,21 @@ defmodule Registry.Partition do
     end
 
     ordered = kind == {:duplicate, :key}
-    {:ok, {pid_ets, %{}, ordered}}
+
+    lock =
+      registry
+      |> :ets.match_object({{:lock, i, :_}, :_})
+      |> Enum.reduce(%{}, fn {{:lock, ^i, key}, pid}, acc ->
+        if Process.alive?(pid) do
+          Process.monitor(pid, tag: {:unlock, key})
+          Map.put(acc, key, :queue.new())
+        else
+          :ets.delete(registry, {:lock, i, key})
+          acc
+        end
+      end)
+
+    {:ok, {pid_ets, lock, ordered, registry, i}}
   end
 
   # The key partition is a set for unique keys,
@@ -1934,21 +1961,21 @@ defmodule Registry.Partition do
     {:reply, :ok, state}
   end
 
-  def handle_call({:lock, key}, from, {ets, lock, ordered}) do
+  def handle_call({:lock, key}, from, {ets, lock, ordered, registry, i}) do
     lock =
       case lock do
         %{^key => queue} ->
           Map.put(lock, key, :queue.in(from, queue))
 
         %{} ->
-          go(from, key)
+          go(from, key, registry, i)
           Map.put(lock, key, :queue.new())
       end
 
-    {:noreply, {ets, lock, ordered}}
+    {:noreply, {ets, lock, ordered, registry, i}}
   end
 
-  def handle_info({:EXIT, pid, _reason}, {ets, lock, ordered}) do
+  def handle_info({:EXIT, pid, _reason}, {ets, lock, ordered, registry, i}) do
     entries = :ets.take(ets, pid)
 
     for {_pid, key, key_ets, _counter} <- entries do
@@ -1969,7 +1996,7 @@ defmodule Registry.Partition do
       end
     end
 
-    {:noreply, {ets, lock, ordered}}
+    {:noreply, {ets, lock, ordered, registry, i}}
   end
 
   def handle_info({{:unlock, key}, _ref, :process, _pid, _reason}, state) do
@@ -1981,35 +2008,42 @@ defmodule Registry.Partition do
     unlock(key, state)
   end
 
-  defp unlock(key, {ets, lock, ordered}) do
-    %{^key => queue} = lock
+  defp unlock(key, {ets, lock, ordered, registry, i}) do
+    case lock do
+      %{^key => queue} ->
+        :ets.delete(registry, {:lock, i, key})
 
-    lock =
-      case dequeue(queue, key) do
-        :empty -> Map.delete(lock, key)
-        {:not_empty, queue} -> Map.put(lock, key, queue)
-      end
+        lock =
+          case dequeue(queue, key, registry, i) do
+            :empty -> Map.delete(lock, key)
+            {:not_empty, queue} -> Map.put(lock, key, queue)
+          end
 
-    {:noreply, {ets, lock, ordered}}
+        {:noreply, {ets, lock, ordered, registry, i}}
+
+      %{} ->
+        {:noreply, {ets, lock, ordered, registry, i}}
+    end
   end
 
-  defp dequeue(queue, key) do
+  defp dequeue(queue, key, registry, i) do
     case :queue.out(queue) do
       {:empty, _} ->
         :empty
 
       {{:value, {pid, _tag} = from}, queue} ->
         if node(pid) != node() or Process.alive?(pid) do
-          go(from, key)
+          go(from, key, registry, i)
           {:not_empty, queue}
         else
-          dequeue(queue, key)
+          dequeue(queue, key, registry, i)
         end
     end
   end
 
-  defp go({pid, _tag} = from, key) do
+  defp go({pid, _tag} = from, key, registry, i) do
     ref = Process.monitor(pid, tag: {:unlock, key})
-    GenServer.reply(from, ref)
+    :ets.insert(registry, {{:lock, i, key}, pid})
+    GenServer.reply(from, {ref, registry, i})
   end
 end

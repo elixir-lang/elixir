@@ -242,6 +242,47 @@ defmodule Registry.LockTest do
     assert Registry.lock(config.registry, :ok, fn -> :done end) == :done
   end
 
+  test "locks across a partition restart", config do
+    parent = self()
+    children = Supervisor.which_children(config.registry)
+
+    task1 =
+      Task.async(fn ->
+        Registry.lock(config.registry, :ok, fn ->
+          send(parent, :locked)
+          assert_receive :unlock
+          :done
+        end)
+      end)
+
+    assert_receive :locked
+
+    index = :erlang.phash2(:ok, length(children))
+    {_, old_pid, _, _} = Enum.at(children, index)
+    Process.exit(old_pid, :kill)
+
+    wait_until(fn ->
+      {_, pid, _, _} = Enum.at(Supervisor.which_children(config.registry), index)
+      is_pid(pid) and Process.alive?(pid) and pid != old_pid
+    end)
+
+    task2 =
+      Task.async(fn ->
+        Registry.lock(config.registry, :ok, fn ->
+          send(parent, :locked2)
+          :done
+        end)
+      end)
+
+    refute_receive :locked2, 100
+
+    send(task1.pid, :unlock)
+    assert Task.await(task1) == :done
+    assert_receive :locked2
+    assert Task.await(task2) == :done
+    assert Registry.lock(config.registry, :ok, fn -> :done end) == :done
+  end
+
   test "locks when the one waiting for the lock terminates", config do
     parent = self()
 
@@ -269,5 +310,19 @@ defmodule Registry.LockTest do
     send(task1.pid, :unlock)
     assert Task.await(task1) == :done
     assert Registry.lock(config.registry, :ok, fn -> :done end) == :done
+  end
+
+  defp wait_until(check, attempts \\ 500) do
+    cond do
+      check.() ->
+        :ok
+
+      attempts == 0 ->
+        flunk("condition not met")
+
+      true ->
+        Process.sleep(2)
+        wait_until(check, attempts - 1)
+    end
   end
 end
