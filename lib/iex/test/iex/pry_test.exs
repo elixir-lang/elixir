@@ -192,33 +192,17 @@ defmodule IEx.PryTest do
   end
 
   describe "modules that fail to load" do
-    setup do
-      dir = Path.join(System.tmp_dir!(), "iex-pry-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(dir)
-      file = Path.join(dir, "pry_on_load.ex")
-
-      File.write!(file, """
+    PathHelpers.write_beam(
       defmodule PryOnLoad do
         @on_load :init
-        def init, do: :persistent_term.get(PryOnLoad, :ok)
+        def init, do: :persistent_term.get(__MODULE__, :ok)
         def one(x), do: x
         def two(x), do: x
       end
-      """)
+    )
 
-      {:ok, [PryOnLoad], _} =
-        Kernel.ParallelCompiler.compile_to_path([file], dir, return_diagnostics: true)
-
-      {:module, PryOnLoad} = Code.ensure_loaded(PryOnLoad)
-
-      on_exit(fn ->
-        :persistent_term.erase(PryOnLoad)
-        IEx.Pry.remove_breaks()
-        :code.purge(PryOnLoad)
-        :code.delete(PryOnLoad)
-        Code.delete_path(dir)
-        File.rm_rf!(dir)
-      end)
+    setup do
+      on_exit(fn -> :persistent_term.erase(PryOnLoad) end)
     end
 
     test "return an error on break and keep existing breakpoints" do
@@ -242,7 +226,7 @@ defmodule IEx.PryTest do
       assert IEx.Pry.breaks() == breaks
 
       assert_raise RuntimeError,
-                   "could not set breakpoint, could not load module PryOnLoad " <>
+                   "could not set breakpoint, could not load module IEx.PryTest.PryOnLoad " <>
                      "with breakpoints due to reason :on_load_failure",
                    fn -> IEx.Pry.break!(PryOnLoad, :two, 1) end
     end
