@@ -817,10 +817,16 @@ defmodule Kernel.ParallelCompiler do
           state
         )
 
-      {{:module_loaded, module}, _ref, _type, _pid, _reason} ->
+      {{:module_loaded, module}, _ref, _type, _pid, reason} ->
+        load_status =
+          case reason do
+            {:shutdown, {:error, _} = error} -> error
+            _ -> true
+          end
+
         result =
           Map.update!(result, {:module, module}, fn {binary, _loader, file, line} ->
-            {binary, true, file, line}
+            {binary, load_status, file, line}
           end)
 
         spawn_workers(queue, spawned, waiting, files, result, warnings, errors, state)
@@ -1031,6 +1037,9 @@ defmodule Kernel.ParallelCompiler do
           true ->
             {:found, result}
 
+          {:error, _} = error ->
+            {error, result}
+
           false ->
             pid = load_module(module, binary, state.dest)
             result = Map.put(result, {:module, module}, {binary, pid, file, line})
@@ -1048,6 +1057,8 @@ defmodule Kernel.ParallelCompiler do
   # We load modules in a separate process to avoid blocking
   # the parallel compiler. We store the PID of this process and
   # all entries monitor it to know once the module is loaded.
+  # The process exits with the result of loading the module,
+  # as loading may fail (for example, due to @on_load).
   defp load_module(module, binary, dest) do
     {pid, _ref} =
       :erlang.spawn_opt(
@@ -1064,7 +1075,7 @@ defmodule Kernel.ParallelCompiler do
                 )
             end
 
-          :code.load_binary(module, beam_location, binary)
+          exit({:shutdown, :code.load_binary(module, beam_location, binary)})
         end,
         monitor: [tag: {:module_loaded, module}]
       )

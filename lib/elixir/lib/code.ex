@@ -2601,6 +2601,7 @@ defmodule Code do
             :found -> {:module, module}
             :deadlock -> {:error, :unavailable}
             :not_found -> {:error, :nofile}
+            {:error, _} = error -> error
           end
         else
           error
