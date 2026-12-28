@@ -27,7 +27,8 @@ defmodule Kernel.ErrorHandler do
     end
   end
 
-  @spec ensure_compiled(module, atom, atom, nil | integer()) :: :found | :not_found | :deadlock
+  @spec ensure_compiled(module, atom, atom, nil | integer()) ::
+          :found | :not_found | :deadlock | {:error, term}
   # Never wait on nil because it should never be defined.
   def ensure_compiled(nil, _kind, _deadlock, _position) do
     :not_found
@@ -50,6 +51,10 @@ defmodule Kernel.ErrorHandler do
         ref = :erlang.monitor(:process, pid)
 
         receive do
+          # The loader terminated before we monitored it,
+          # so ask the compiler, which has stored the outcome.
+          {:DOWN, ^ref, _, _, :noproc} -> ensure_compiled(module, kind, deadlock, position)
+          {:DOWN, ^ref, _, _, {:shutdown, {:error, _} = error}} -> error
           {:DOWN, ^ref, _, _, _} -> :found
         end
 

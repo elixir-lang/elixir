@@ -9,6 +9,7 @@ import PathHelpers
 defmodule Kernel.ParallelCompilerTest do
   use ExUnit.Case
   import ExUnit.CaptureIO
+  import ExUnit.CaptureLog
 
   @no_warnings %{compile_warnings: [], runtime_warnings: []}
 
@@ -131,6 +132,50 @@ defmodule Kernel.ParallelCompilerTest do
                Kernel.ParallelCompiler.compile_to_path(fixtures, tmp_path("pcload"),
                  return_diagnostics: true
                )
+    end
+
+    test "returns error from Code.ensure_compiled when @on_load fails" do
+      fixtures = fn context ->
+        write_tmp(context,
+          on_load_failure_waiting: """
+          {:error, :on_load_failure} = Code.ensure_compiled(OnLoadFailure)
+          # Ask again, now that the compiler knows loading has failed
+          {:error, :on_load_failure} = Code.ensure_compiled(OnLoadFailure)
+
+          try do
+            Code.ensure_compiled!(OnLoadFailure)
+          rescue
+            e in ArgumentError -> true = e.message =~ "due to reason :on_load_failure"
+          else
+            _ -> raise "expected Code.ensure_compiled!/1 to raise"
+          end
+
+          false = Code.loaded?(OnLoadFailure)
+          """,
+          on_load_failure: """
+          defmodule OnLoadFailure do
+            @on_load :init
+            def init, do: :oops
+          end
+          """
+        )
+      end
+
+      capture_log(fn ->
+        assert {:ok, [OnLoadFailure], @no_warnings} =
+                 Kernel.ParallelCompiler.compile_to_path(
+                   fixtures.("on_load_failure_path"),
+                   tmp_path("on_load_failure_ebin"),
+                   return_diagnostics: true
+                 )
+
+        # Do not find the module written above when compiling in memory
+        Code.delete_path(tmp_path("on_load_failure_ebin"))
+
+        assert {:ok, [OnLoadFailure], @no_warnings} = compile(fixtures.("on_load_failure_memory"))
+      end)
+    after
+      Code.delete_path(tmp_path("on_load_failure_ebin"))
     end
 
     test "loads recompiled modules if a previous version was loaded" do

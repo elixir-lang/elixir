@@ -245,8 +245,9 @@ compile(Meta, Module, ModuleAsCharlist, Block, Vars, Prune, E) ->
         {Binary, PersistedAttributes, Autoload}
       end),
 
-    Autoload andalso code:load_binary(Module, BeamLocation, Binary),
-    make_module_available(Module, Line, Redefined, Binary, Autoload),
+    %% Loading may fail (for example, due to @on_load).
+    Loaded = Autoload andalso (code:load_binary(Module, BeamLocation, Binary) == {module, Module}),
+    make_module_available(Module, Line, Redefined, Binary, Loaded),
     put_compiler_modules(CompilerModules),
     eval_callbacks(Line, DataBag, after_compile, [CallbackE, Binary], CallbackE),
     elixir_env:trace({on_module, Binary, none}, ModuleE),
