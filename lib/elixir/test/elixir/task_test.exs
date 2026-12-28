@@ -1004,6 +1004,91 @@ defmodule TaskTest do
 
       assert result == [ok: :foo, ok: 1, ok: 2]
     end
+
+    test "waits for the reply if the task is reported as down before it" do
+      for ordered <- [true, false] do
+        owner = self()
+        options = Task.Supervised.validate_stream_options(ordered: ordered)
+
+        # The reply is sent by the task and :down is sent by the monitor process,
+        # so there are no ordering guarantees between them. Send both from a
+        # custom task to force the order.
+        spawn = fn ->
+          pid =
+            spawn_link(fn ->
+              ref = receive do: ({:spawned, ref} -> ref)
+              send(owner, {:spawned, ref, self()})
+
+              receive do
+                {^owner, ^ref, reply_to, _callers, {mod, fun, args}} ->
+                  send(owner, {:down, ref, :normal})
+                  send(reply_to, {ref, apply(mod, fun, args)})
+              end
+            end)
+
+          {:ok, :link, pid}
+        end
+
+        reducer = fn result, acc -> {:cont, [result | acc]} end
+
+        assert Task.Supervised.stream([1], {:cont, []}, reducer, [], &(&1 * 2), options, spawn) ==
+                 {:done, [ok: 2]}
+
+        refute_received _
+      end
+    end
+
+    test "with tasks that exit with reason :normal without replying" do
+      assert [1, 2] |> Task.async_stream(fn _ -> exit(:normal) end) |> Enum.to_list() ==
+               [exit: :normal, exit: :normal]
+
+      refute_received _
+    end
+
+    test "does not expose its own :DOWN messages to the reducer" do
+      parent = self()
+
+      fun = fn
+        1 ->
+          :ok
+
+        2 ->
+          send(parent, {:running, self()})
+          receive do: (:exit -> exit(:normal))
+      end
+
+      reducer = fn
+        {:ok, :ok} = result ->
+          assert_receive {:running, pid}
+          ref = Process.monitor(pid)
+          send(pid, :exit)
+          assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+          refute_receive {:DOWN, _, :process, ^pid, _}
+          result
+
+        result ->
+          result
+      end
+
+      assert [1, 2] |> Task.async_stream(fun, max_concurrency: 2) |> Enum.map(reducer) ==
+               [ok: :ok, exit: :normal]
+
+      refute_received _
+    end
+
+    test "does not leave monitors nor messages behind when halted" do
+      {:monitors, monitors} = Process.info(self(), :monitors)
+
+      fun = fn
+        1 -> :ok
+        2 -> exit(:normal)
+        3 -> Process.sleep(:infinity)
+      end
+
+      assert [1, 2, 3] |> Task.async_stream(fun, max_concurrency: 3) |> Enum.take(1) == [ok: :ok]
+      assert Process.info(self(), :monitors) == {:monitors, monitors}
+      refute_received _
+    end
   end
 
   for {desc, concurrency} <- [==: 4, <: 2, >: 8] do
