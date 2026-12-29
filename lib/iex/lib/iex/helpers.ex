@@ -1593,8 +1593,15 @@ defmodule IEx.Helpers do
     case :compile.file(source, [:binary, :report]) do
       {:ok, module, binary} ->
         :code.purge(module)
-        {:module, module} = :code.load_binary(module, source, binary)
-        {module, binary}
+
+        case :code.load_binary(module, source, binary) do
+          {:module, module} ->
+            {module, binary}
+
+          {:error, reason} ->
+            raise ArgumentError,
+                  "could not load module #{inspect(module)} due to reason #{inspect(reason)}"
+        end
 
       _ ->
         raise CompileError

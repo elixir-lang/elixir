@@ -191,6 +191,84 @@ defmodule IEx.PryTest do
     end
   end
 
+  describe "modules that fail to load" do
+    PathHelpers.write_beam(
+      defmodule PryOnLoad do
+        @on_load :init
+        def init, do: :persistent_term.get(__MODULE__, :ok)
+        def one(x), do: x
+        def two(x), do: x
+      end
+    )
+
+    setup do
+      on_exit(fn -> :persistent_term.erase(PryOnLoad) end)
+    end
+
+    test "return an error on break and keep existing breakpoints" do
+      assert {:ok, struct_id} = IEx.Pry.break(PryExampleStruct, :__struct__, 0)
+      assert {:ok, one_id} = IEx.Pry.break(PryOnLoad, :one, 1, 3)
+      breaks = IEx.Pry.breaks()
+
+      assert [
+               {^struct_id, PryExampleStruct, {:__struct__, 0}, 1},
+               {^one_id, PryOnLoad, {:one, 1}, 3}
+             ] = breaks
+
+      :persistent_term.put(PryOnLoad, :error)
+
+      # New breakpoint
+      assert IEx.Pry.break(PryOnLoad, :two, 1) == {:error, {:load_failed, :on_load_failure}}
+      assert IEx.Pry.breaks() == breaks
+
+      # Existing breakpoint
+      assert IEx.Pry.break(PryOnLoad, :one, 1, 5) == {:error, {:load_failed, :on_load_failure}}
+      assert IEx.Pry.breaks() == breaks
+
+      assert_raise RuntimeError,
+                   "could not set breakpoint, could not load module IEx.PryTest.PryOnLoad " <>
+                     "with breakpoints due to reason :on_load_failure",
+                   fn -> IEx.Pry.break!(PryOnLoad, :two, 1) end
+    end
+
+    test "return an error on remove_breaks/1" do
+      assert {:ok, struct_id} = IEx.Pry.break(PryExampleStruct, :__struct__, 0)
+      assert {:ok, on_load_id} = IEx.Pry.break(PryOnLoad, :one, 1)
+      :persistent_term.put(PryOnLoad, :error)
+
+      assert IEx.Pry.remove_breaks(PryOnLoad) == {:error, {:load_failed, :on_load_failure}}
+
+      # The module is still instrumented, so we keep its breakpoints without stops
+      assert instrumented?(PryOnLoad)
+      assert PryOnLoad.one(:ok) == :ok
+
+      assert IEx.Pry.breaks() == [
+               {struct_id, PryExampleStruct, {:__struct__, 0}, 1},
+               {on_load_id, PryOnLoad, {:one, 1}, 0}
+             ]
+
+      :persistent_term.put(PryOnLoad, :ok)
+      assert IEx.Pry.remove_breaks(PryOnLoad) == :ok
+      refute instrumented?(PryOnLoad)
+      assert [{^struct_id, _, _, _}] = IEx.Pry.breaks()
+    end
+
+    test "do not stop remove_breaks/0 from removing other breakpoints" do
+      assert {:ok, id} = IEx.Pry.break(PryOnLoad, :one, 1)
+      assert {:ok, _} = IEx.Pry.break(PryExampleStruct, :__struct__, 0)
+      :persistent_term.put(PryOnLoad, :error)
+
+      assert IEx.Pry.remove_breaks() == :ok
+      refute instrumented?(PryExampleStruct)
+      assert PryOnLoad.one(:ok) == :ok
+      assert IEx.Pry.breaks() == [{id, PryOnLoad, {:one, 1}, 0}]
+
+      # New breakpoints do not reuse the ID of the ones we kept
+      assert {:ok, new_id} = IEx.Pry.break(PryExampleStruct, :__struct__, 0)
+      assert new_id != id
+    end
+  end
+
   describe "annotate_quoted" do
     def annotate_quoted(block, condition \\ true) do
       {:__block__, meta, [{:=, _, [{:env, _, _}, _]} | tail]} =
