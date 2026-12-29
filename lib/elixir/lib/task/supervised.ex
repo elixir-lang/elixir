@@ -663,6 +663,12 @@ defmodule Task.Supervised do
 
   defp stream_waiting_for_stop_loop(running_tasks, config) do
     receive do
+      # A task went down before the parent asked us to stop. We must remove it
+      # from the running tasks, as we wait for a :DOWN message from each of them
+      # when stopping.
+      {:DOWN, ref, _, _, _} when is_map_key(running_tasks, ref) ->
+        stream_waiting_for_stop_loop(Map.delete(running_tasks, ref), config)
+
       message ->
         handle_stop_or_parent_down(message, running_tasks, config)
         stream_waiting_for_stop_loop(running_tasks, config)
