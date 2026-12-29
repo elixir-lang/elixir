@@ -237,12 +237,22 @@ defmodule Logger do
 
       [
         # Do not log messages from other nodes
-        filters: [{&:logger_filters.remote_gl/2, :stop}],
+        filters: [remote_gl: {&:logger_filters.remote_gl/2, :stop}],
         filter_default: :log,
         formatter: &Logger.default_formatter/0,
         level: :all,
         module: :logger_std_h
       ]
+
+  Each key replaces its default value. In particular, setting `:filters`
+  replaces the default filters, so you must include the `:remote_gl`
+  filter if you want to keep it:
+
+      config :logger, :default_handler,
+        filters: [
+          remote_gl: {&:logger_filters.remote_gl/2, :stop},
+          no_sasl: {&:logger_filters.domain/2, {:stop, :sub, [:otp, :sasl]}}
+        ]
 
   The `:config` customizes a specific handler module. The default handler
   is [`:logger_std_h`](`:logger_std_h`), which logs to standard IO, and you
