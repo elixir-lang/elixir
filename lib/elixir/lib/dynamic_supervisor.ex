@@ -897,16 +897,15 @@ defmodule DynamicSupervisor do
     # message with the actual reason is guaranteed to arrive. If not,
     # it is already in the mailbox, unless the child unlinked itself.
     #
-    # The child terminated before it was monitored and it can no longer
-    # unlink itself, so a single snapshot of our links, taken after all
-    # children were monitored, is valid for all children.
+    # Listing links is expensive, so we take a snapshot of them, after all
+    # children were monitored, and reuse it. For the same reason, we check
+    # the mailbox first and only refresh the snapshot if we have to wait.
     links = links || links_snapshot()
-    timeout = if is_map_key(links, pid), do: :infinity, else: 0
 
     receive do
       {:EXIT, ^pid, reason} -> {reason, links}
     after
-      timeout -> {:noproc, links}
+      0 -> if is_map_key(links, pid), do: await_exit(pid), else: {:noproc, links}
     end
   end
 
@@ -917,6 +916,20 @@ defmodule DynamicSupervisor do
       {:EXIT, ^pid, _} -> {reason, links}
     after
       0 -> {reason, links}
+    end
+  end
+
+  # The child was linked when we took the snapshot but, if it was alive when
+  # monitored, it may have unlinked itself since then and exited with reason
+  # :noproc. Therefore we need to check the current links before waiting.
+  defp await_exit(pid) do
+    links = links_snapshot()
+    timeout = if is_map_key(links, pid), do: :infinity, else: 0
+
+    receive do
+      {:EXIT, ^pid, reason} -> {reason, links}
+    after
+      timeout -> {:noproc, links}
     end
   end
 
