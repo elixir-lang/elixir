@@ -713,6 +713,51 @@ defmodule DynamicSupervisorTest do
       assert_receive {:DOWN, _, :process, ^child1, :shutdown}
       assert_receive {:DOWN, _, :process, ^child2, :killed}
     end
+
+    @tag :capture_log
+    test "terminates when a child unlinks itself and exits with reason noproc" do
+      {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
+      Process.unlink(sup)
+      on_exit(fn -> Process.exit(sup, :kill) end)
+
+      assert {:ok, child1} = DynamicSupervisor.start_child(sup, sleepy_worker())
+
+      # Wait until the supervisor has handled the first child, and
+      # therefore listed its links, before unlinking and exiting.
+      fun = fn ->
+        wait_until_empty_mailbox(sup)
+        Process.unlink(sup)
+        exit(:noproc)
+      end
+
+      assert {:ok, child2} = DynamicSupervisor.start_child(sup, trap_exit_worker(fun))
+
+      # Suspend the supervisor so the first child is dead before it is monitored.
+      :ok = :sys.suspend(sup)
+      assert_kill(child1, :kill)
+
+      ref1 = Process.monitor(sup)
+      ref2 = Process.monitor(child2)
+      spawn(fn -> DynamicSupervisor.stop(sup) end)
+
+      assert_receive {:DOWN, ^ref2, :process, ^child2, :noproc}
+      assert_receive {:DOWN, ^ref1, :process, ^sup, :normal}
+    end
+
+    test "keeps children linked while they are terminating" do
+      # Otherwise they would be left running if the supervisor is killed.
+      {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
+      parent = self()
+
+      fun = fn ->
+        {:links, links} = Process.info(self(), :links)
+        send(parent, {:linked?, sup in links})
+      end
+
+      assert {:ok, _} = DynamicSupervisor.start_child(sup, trap_exit_worker(fun))
+      assert :ok = DynamicSupervisor.stop(sup)
+      assert_received {:linked?, true}
+    end
   end
 
   describe "terminate_child/2" do
@@ -760,6 +805,31 @@ defmodule DynamicSupervisorTest do
   defp sleepy_worker(opts \\ []) do
     mfa = {Task, :start_link, [Process, :sleep, [:infinity]]}
     Supervisor.child_spec(%{id: Task, start: mfa}, opts)
+  end
+
+  # Invokes the given function when the supervisor asks the child to exit.
+  defp trap_exit_worker(fun) do
+    start = fn ->
+      parent = self()
+
+      pid =
+        spawn_link(fn ->
+          Process.flag(:trap_exit, true)
+          send(parent, {:ready, self()})
+          receive do: ({:EXIT, ^parent, :shutdown} -> fun.())
+        end)
+
+      receive do: ({:ready, ^pid} -> {:ok, pid})
+    end
+
+    %{id: :trap_exit, start: {:erlang, :apply, [start, []]}, restart: :temporary}
+  end
+
+  defp wait_until_empty_mailbox(pid) do
+    if Process.info(pid, :message_queue_len) != {:message_queue_len, 0} do
+      Process.sleep(1)
+      wait_until_empty_mailbox(pid)
+    end
   end
 
   defp current_module_worker(args, opts \\ []) do
