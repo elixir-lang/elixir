@@ -1004,9 +1004,7 @@ defmodule Task do
 
   defp await_many(tasks, _timeout, awaiting, replies, timeout_ref, timer_ref)
        when map_size(awaiting) == 0 do
-    if is_reference(timer_ref) and Process.cancel_timer(timer_ref) == false do
-      receive do: (^timeout_ref -> :ok)
-    end
+    flush_timeout(timeout_ref, timer_ref)
 
     for %{ref: ref} <- tasks, do: Map.fetch!(replies, ref)
   end
@@ -1018,9 +1016,7 @@ defmodule Task do
         exit({:timeout, {__MODULE__, :await_many, [tasks, timeout]}})
 
       {:DOWN, ref, _, proc, reason} when is_map_key(awaiting, ref) ->
-        if is_reference(timer_ref) and Process.cancel_timer(timer_ref) == false do
-          receive do: (^timeout_ref -> :ok)
-        end
+        flush_timeout(timeout_ref, timer_ref)
 
         demonitor_pending_tasks(tasks, awaiting)
         exit({reason(reason, proc), {__MODULE__, :await_many, [tasks, timeout]}})
@@ -1036,6 +1032,17 @@ defmodule Task do
           timeout_ref,
           timer_ref
         )
+    end
+  end
+
+  # If the timer has already expired, its message is guaranteed to arrive,
+  # so we block on it.
+  @compile {:inline, flush_timeout: 2}
+  defp flush_timeout(timeout_ref, timer_ref) do
+    if is_reference(timer_ref) and Process.cancel_timer(timer_ref) == false do
+      receive do: (^timeout_ref -> :ok)
+    else
+      receive do: (^timeout_ref -> :ok), after: (0 -> :ok)
     end
   end
 
@@ -1292,10 +1299,7 @@ defmodule Task do
   end
 
   defp yield_many(0, refs, timeout_ref, timer_ref) do
-    # If the timer has already expired, its message is guaranteed to arrive
-    if is_reference(timer_ref) and Process.cancel_timer(timer_ref) == false do
-      receive do: (^timeout_ref -> :ok)
-    end
+    flush_timeout(timeout_ref, timer_ref)
 
     {false, refs}
   end
@@ -1308,9 +1312,7 @@ defmodule Task do
 
       {:DOWN, ref, _, proc, reason} when is_map_key(refs, ref) ->
         if reason == :noconnection do
-          if is_reference(timer_ref) and Process.cancel_timer(timer_ref) == false do
-            receive do: (^timeout_ref -> :ok)
-          end
+          flush_timeout(timeout_ref, timer_ref)
 
           throw({:noconnection, reason(:noconnection, proc)})
         else
