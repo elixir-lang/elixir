@@ -926,7 +926,10 @@ defmodule TaskTest do
       refute_received _
     end
 
-    test "exits with the timeout reason if closing the input raises" do
+    test "stops the stream monitor if closing the input raises on timeout" do
+      {:links, links} = Process.info(self(), :links)
+      {:monitors, monitors} = Process.info(self(), :monitors)
+
       stream =
         Stream.resource(
           fn -> :infinity end,
@@ -938,7 +941,32 @@ defmodule TaskTest do
         )
         |> Task.async_stream(&sleep/1, max_concurrency: 1, timeout: 0)
 
-      assert catch_exit(Enum.to_list(stream)) == {:timeout, {Task.Supervised, :stream, [0]}}
+      assert_raise RuntimeError, "input cleanup failed", fn -> Enum.to_list(stream) end
+      assert_received :input_closed
+      assert Process.info(self(), :links) == {:links, links}
+      assert Process.info(self(), :monitors) == {:monitors, monitors}
+      refute_received _
+    end
+
+    test "closes the input before exiting when the stream monitor dies" do
+      Process.flag(:trap_exit, true)
+
+      stream =
+        Stream.resource(
+          fn -> :ok end,
+          fn value -> {[value], value} end,
+          fn _ -> send(self(), :input_closed) end
+        )
+        |> Task.async_stream(
+          fn _ ->
+            {:links, [monitor]} = Process.info(self(), :links)
+            Process.exit(monitor, :kill)
+            Process.sleep(:infinity)
+          end,
+          max_concurrency: 1
+        )
+
+      assert catch_exit(Enum.to_list(stream)) == {:killed, {Task.Supervised, :stream, [5000]}}
       assert_received :input_closed
       refute_received _
     end

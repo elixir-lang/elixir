@@ -331,7 +331,6 @@ defmodule Task.Supervised do
        when max == 0
        when next == :done do
     %{
-      monitor_pid: monitor_pid,
       monitor_ref: monitor_ref,
       timeout: timeout,
       on_timeout: on_timeout,
@@ -376,11 +375,8 @@ defmodule Task.Supervised do
             %{^position => {:running, element, _alias}}
             when kind == :timed_out ->
               if on_timeout == :exit do
-                try do
-                  stream_halt(waiting, next, config)
-                after
-                  exit({:timeout, {__MODULE__, :stream, [timeout]}})
-                end
+                stream_halt(waiting, next, config)
+                exit({:timeout, {__MODULE__, :stream, [timeout]}})
               else
                 if zip_input_on_exit?, do: {:exit, {element, :timeout}}, else: {:exit, :timeout}
               end
@@ -395,11 +391,8 @@ defmodule Task.Supervised do
           stream_reduce(pair, max + 1, spawned, delivered + 1, waiting, next, config)
         end
 
-      # The monitor process died. We just cleanup the messages from the monitor
-      # process and exit.
       {:DOWN, ^monitor_ref, _, _, reason} ->
-        stream_cleanup_inbox(waiting, monitor_pid, monitor_ref)
-        exit({reason, {__MODULE__, :stream, [timeout]}})
+        stream_monitor_down(reason, waiting, next, config)
     end
   end
 
@@ -412,11 +405,11 @@ defmodule Task.Supervised do
         :erlang.raise(kind, reason, __STACKTRACE__)
     else
       {:suspended, [value], next} ->
-        waiting = stream_spawn(value, spawned, waiting, config)
+        waiting = stream_spawn(value, spawned, waiting, next, config)
         stream_reduce({:cont, acc}, max - 1, spawned + 1, delivered, waiting, next, config)
 
       {_, [value]} ->
-        waiting = stream_spawn(value, spawned, waiting, config)
+        waiting = stream_spawn(value, spawned, waiting, :done, config)
         stream_reduce({:cont, acc}, max - 1, spawned + 1, delivered, waiting, :done, config)
 
       {_, []} ->
@@ -447,8 +440,7 @@ defmodule Task.Supervised do
       reducer.(reply, acc)
     catch
       kind, reason ->
-        is_function(next) && next.({:halt, []})
-        stream_close(waiting, config)
+        stream_halt(waiting, next, config)
         :erlang.raise(kind, reason, __STACKTRACE__)
     end
   end
@@ -471,8 +463,7 @@ defmodule Task.Supervised do
           reducer.(reply, acc)
         catch
           kind, reason ->
-            is_function(next) && next.({:halt, []})
-            stream_close(waiting, config)
+            stream_halt(waiting, next, config)
             :erlang.raise(kind, reason, __STACKTRACE__)
         else
           pair ->
@@ -485,9 +476,23 @@ defmodule Task.Supervised do
     end
   end
 
+  # Halts the input and stops the monitor. The monitor is stopped even if
+  # halting the input fails, so no process or message is left behind.
   defp stream_halt(waiting, next, config) do
-    stream_close(waiting, config)
+    try do
+      is_function(next) && next.({:halt, []})
+    after
+      stream_close(waiting, config)
+    end
+  end
+
+  # The monitor process died, so there is nothing to stop. We cleanup the
+  # messages from the monitor process, halt the input, and exit.
+  defp stream_monitor_down(reason, waiting, next, config) do
+    %{monitor_pid: monitor_pid, monitor_ref: monitor_ref, timeout: timeout} = config
+    stream_cleanup_inbox(waiting, monitor_pid, monitor_ref)
     is_function(next) && next.({:halt, []})
+    exit({reason, {__MODULE__, :stream, [timeout]}})
   end
 
   defp stream_close(waiting, config) do
@@ -533,11 +538,10 @@ defmodule Task.Supervised do
 
   # This function spawns a task for the given "value", and stores it as running
   # new task in the map of "waiting" tasks, which is returned.
-  defp stream_spawn(value, spawned, waiting, config) do
+  defp stream_spawn(value, spawned, waiting, next, config) do
     %{
       monitor_pid: monitor_pid,
       monitor_ref: monitor_ref,
-      timeout: timeout,
       callers: callers,
       mfa: mfa,
       zip_input_on_exit: zip_input_on_exit?
@@ -566,7 +570,7 @@ defmodule Task.Supervised do
         Map.put(waiting, spawned, {:running, stored_value, nil})
 
       {:max_children, ^monitor_ref} ->
-        stream_close(waiting, config)
+        stream_halt(waiting, next, config)
 
         raise """
         reached the maximum number of tasks for this task supervisor. The maximum number \
@@ -578,8 +582,7 @@ defmodule Task.Supervised do
         """
 
       {:DOWN, ^monitor_ref, _, ^monitor_pid, reason} ->
-        stream_cleanup_inbox(waiting, monitor_pid, monitor_ref)
-        exit({reason, {__MODULE__, :stream, [timeout]}})
+        stream_monitor_down(reason, waiting, next, config)
     end
   end
 

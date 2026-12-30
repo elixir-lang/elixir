@@ -413,7 +413,13 @@ defmodule Task.SupervisorTest do
     test "raises an error if :max_children is reached with clean stream shutdown",
          %{supervisor: unused_supervisor} do
       {:ok, supervisor} = Task.Supervisor.start_link(max_children: 1)
-      collection = [:infinity, :infinity, :infinity]
+
+      collection =
+        Stream.resource(
+          fn -> :infinity end,
+          fn value -> {[value], value} end,
+          fn _ -> send(self(), :input_closed) end
+        )
 
       assert_raise RuntimeError, ~r/reached the maximum number of tasks/, fn ->
         supervisor
@@ -423,6 +429,7 @@ defmodule Task.SupervisorTest do
 
       {:links, links} = Process.info(self(), :links)
       assert MapSet.new(links) == MapSet.new([unused_supervisor, supervisor])
+      assert_received :input_closed
       refute_received _
     end
 
