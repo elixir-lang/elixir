@@ -309,8 +309,7 @@ defmodule Task.Supervised do
   end
 
   defp stream_reduce({:halt, acc}, _max, _spawned, _delivered, waiting, next, config) do
-    stream_close(waiting, config)
-    is_function(next) && next.({:halt, []})
+    stream_halt(waiting, next, config)
     {:halted, acc}
   end
 
@@ -377,8 +376,11 @@ defmodule Task.Supervised do
             %{^position => {:running, element, _alias}}
             when kind == :timed_out ->
               if on_timeout == :exit do
-                stream_cleanup_inbox(waiting, monitor_pid, monitor_ref)
-                exit({:timeout, {__MODULE__, :stream, [timeout]}})
+                try do
+                  stream_halt(waiting, next, config)
+                after
+                  exit({:timeout, {__MODULE__, :stream, [timeout]}})
+                end
               else
                 if zip_input_on_exit?, do: {:exit, {element, :timeout}}, else: {:exit, :timeout}
               end
@@ -481,6 +483,11 @@ defmodule Task.Supervised do
       %{} ->
         stream_reduce({:cont, acc}, max, spawned, delivered, waiting, next, config)
     end
+  end
+
+  defp stream_halt(waiting, next, config) do
+    stream_close(waiting, config)
+    is_function(next) && next.({:halt, []})
   end
 
   defp stream_close(waiting, config) do
