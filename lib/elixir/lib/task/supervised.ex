@@ -376,11 +376,8 @@ defmodule Task.Supervised do
             %{^position => {:running, element, _alias}}
             when kind == :timed_out ->
               if on_timeout == :exit do
-                try do
-                  stream_halt(waiting, next, config)
-                after
-                  exit({:timeout, {__MODULE__, :stream, [timeout]}})
-                end
+                stream_halt(waiting, next, config)
+                exit({:timeout, {__MODULE__, :stream, [timeout]}})
               else
                 if zip_input_on_exit?, do: {:exit, {element, :timeout}}, else: {:exit, :timeout}
               end
