@@ -907,6 +907,42 @@ defmodule TaskTest do
       refute_received _
     end
 
+    test "closes the input and stream monitor before exiting on timeout" do
+      {:links, links} = Process.info(self(), :links)
+      {:monitors, monitors} = Process.info(self(), :monitors)
+
+      stream =
+        Stream.resource(
+          fn -> :infinity end,
+          fn value -> {[value], value} end,
+          fn _ -> send(self(), :input_closed) end
+        )
+        |> Task.async_stream(&sleep/1, max_concurrency: 1, timeout: 0)
+
+      assert catch_exit(Enum.to_list(stream)) == {:timeout, {Task.Supervised, :stream, [0]}}
+      assert_received :input_closed
+      assert Process.info(self(), :links) == {:links, links}
+      assert Process.info(self(), :monitors) == {:monitors, monitors}
+      refute_received _
+    end
+
+    test "exits with the timeout reason if closing the input raises" do
+      stream =
+        Stream.resource(
+          fn -> :infinity end,
+          fn value -> {[value], value} end,
+          fn _ ->
+            send(self(), :input_closed)
+            raise "input cleanup failed"
+          end
+        )
+        |> Task.async_stream(&sleep/1, max_concurrency: 1, timeout: 0)
+
+      assert catch_exit(Enum.to_list(stream)) == {:timeout, {Task.Supervised, :stream, [0]}}
+      assert_received :input_closed
+      refute_received _
+    end
+
     test "streams an enumerable with ordered: false" do
       opts = [max_concurrency: 1, ordered: false]
 
