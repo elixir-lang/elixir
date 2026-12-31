@@ -30,6 +30,26 @@ defmodule Module.Types.InferTest do
     for {fun, %{sig: sig}} <- data.exports, into: %{}, do: {fun, sig}
   end
 
+  test "refining a union of list comprehensions", config do
+    types =
+      infer config do
+        def fun(req, resp, location) do
+          content_type =
+            case location do
+              :request -> for {"content-type", value} <- req, do: value
+              :response -> for {"content-type", value} <- resp, do: value
+            end
+
+          case content_type do
+            [header | _] -> String.split(header, ";")
+            _ -> nil
+          end
+        end
+      end
+
+    assert {:infer, _, _} = types[{:fun, 3}]
+  end
+
   test "from patterns", config do
     types =
       infer config do

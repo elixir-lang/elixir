@@ -123,13 +123,13 @@ defmodule KeywordTest do
     message = "expected a keyword list as the second argument, got: [11, 12, 0]"
 
     assert_raise ArgumentError, message, fn ->
-      Keyword.merge([a: 1, b: 2], [11, 12, 0])
+      Keyword.merge([a: 1, b: 2], Process.get(:unused, [11, 12, 0]))
     end
 
     message = "expected a keyword list as the second argument, got: [11 | 12]"
 
     assert_raise ArgumentError, message, fn ->
-      Keyword.merge([a: 1, b: 2], [11 | 12])
+      Keyword.merge([a: 1, b: 2], Process.get(:unused, [11 | 12]))
     end
 
     # duplicate keys in keywords1 are kept if key is not present in keywords2
@@ -158,13 +158,13 @@ defmodule KeywordTest do
     message = "expected a keyword list as the first argument, got: [1, 2]"
 
     assert_raise ArgumentError, message, fn ->
-      Keyword.merge([1, 2], [c: 11, d: 12], fun)
+      Keyword.merge(Process.get(:unused, [1, 2]), [c: 11, d: 12], fun)
     end
 
     message = "expected a keyword list as the first argument, got: [1 | 2]"
 
     assert_raise ArgumentError, message, fn ->
-      Keyword.merge([1 | 2], [c: 11, d: 12], fun)
+      Keyword.merge(Process.get(:unused, [1 | 2]), [c: 11, d: 12], fun)
     end
 
     message = "expected a keyword list as the second argument, got: [{:x, 1}, :y, :z]"
@@ -237,7 +237,7 @@ defmodule KeywordTest do
   test "validate/2 raises on invalid arguments" do
     assert_raise ArgumentError,
                  "expected a keyword list as first argument, got invalid entry: :three",
-                 fn -> Keyword.validate([:three], one: 1, two: 2) end
+                 fn -> Keyword.validate(Process.get(:unused, [:three]), one: 1, two: 2) end
 
     assert_raise ArgumentError,
                  "expected the second argument to be a list of atoms or tuples, got: 3",
