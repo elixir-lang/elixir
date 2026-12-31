@@ -604,6 +604,11 @@ defmodule Module.Types.Descr do
   # was therefore found under assumptions that still stand. This is also
   # the caching variant of Frisch's PhD thesis, as implemented in etylizer.
   #
+  # Keys are large terms and maps with more than 32 entries hash their keys
+  # in full on every lookup and insertion. So the memo is keyed by the hashes
+  # BDDs and nodes already carry (see `memo_hash/1`), each mapping to a list
+  # of `{key, result}` pairs, which have a single element unless hashes collide.
+  #
   # The memo lives for one top-level check: `empty?/1`, `subtype?/2`,
   # `disjoint?/2`, and the internal callers that start from `@empty_memo`.
   @empty_memo %{}
@@ -620,21 +625,32 @@ defmodule Module.Types.Descr do
   def empty?(%{} = descr), do: memo_drop(descr_empty(descr, @empty_memo))
   def empty?({_, _, _} = node), do: memo_drop(descr_empty(node, @empty_memo))
 
-  # Inlined so the functions given to them do not allocate closures.
+  # Inlined so the checks given to memo_check/3 do not allocate closures.
   @compile {:inline, memo_check: 3, memo_drop: 1, memo_not: 1}
 
   defp memo_check(key, memo, check) do
-    case memo do
-      %{^key => result} ->
+    hash = memo_hash(key)
+    pairs = Map.get(memo, hash, [])
+
+    case memo_find(pairs, key) do
+      {:ok, result} ->
         {result, memo}
 
-      %{} ->
-        case check.(Map.put(memo, key, true)) do
+      :error ->
+        case check.(Map.put(memo, hash, [{key, true} | pairs])) do
           {true, inner} -> {true, inner}
-          {false, _inner} -> {false, Map.put(memo, key, false)}
+          {false, _inner} -> {false, Map.put(memo, hash, [{key, false} | pairs])}
         end
     end
   end
+
+  defp memo_find([{key, result} | _], key), do: {:ok, result}
+  defp memo_find([_ | pairs], key), do: memo_find(pairs, key)
+  defp memo_find([], _key), do: :error
+
+  defp memo_hash([{:disjoint, _kind}, bdd1 | bdd2]), do: bdd_hash(bdd1) * 31 + bdd_hash(bdd2)
+  defp memo_hash([_kind_or_arity | bdd]), do: bdd_hash(bdd)
+  defp memo_hash({key, _term, _env}), do: key
 
   defp memo_drop({result, _memo}), do: result
 
