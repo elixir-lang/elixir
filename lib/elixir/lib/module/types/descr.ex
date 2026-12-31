@@ -125,12 +125,12 @@ defmodule Module.Types.Descr do
   # :erlang.phash2(env), shared by the whole group. term is either {:var, name}
   # or a constructor argument that is evaluated lazily, when the node unfolds.
   # Nodes are plain data, so they can be escaped, and they are identified by
-  # their content, so seen and printing maps are keyed by the whole node.
+  # their content, so the emptiness memo and printing maps are keyed by the whole node.
 
   defp expand_node({key, term, env}) when is_integer(key) and is_map(env),
     do: rec_eval(term, key, env)
 
-  defp empty_bdd_seen_key(kind_or_arity, bdd), do: [kind_or_arity | bdd]
+  defp empty_bdd_memo_key(kind_or_arity, bdd), do: [kind_or_arity | bdd]
 
   @doc """
   Builds the recursive type node for `name` from mutually recursive equations.
@@ -585,8 +585,8 @@ defmodule Module.Types.Descr do
   #
   # The memo is a map from keys to booleans, threaded through the emptiness
   # functions and returned with their results. Its keys are recursive nodes,
-  # `[kind | bdd]` (see `empty_bdd_seen_key/2`) and `[{:disjoint, kind}, bdd1
-  # | bdd2]` (see `bdd_disjoint?/4`). A key maps to `true` while it is being
+  # `[kind | bdd]` (see `empty_bdd_memo_key/2`) and `[{:disjoint, kind}, bdd1
+  # | bdd2]` (see `bdd_disjoint/4`). A key maps to `true` while it is being
   # checked (the coinductive assumption) and once it is found empty, and to
   # `false` once it is found non-empty.
   #
@@ -617,8 +617,11 @@ defmodule Module.Types.Descr do
   the type is non-empty as we normalize then during construction.
   """
   def empty?(:term), do: false
-  def empty?(%{} = descr), do: memo_drop(empty_seen?(descr, @empty_memo))
-  def empty?({_, _, _} = node), do: memo_drop(empty_seen?(node, @empty_memo))
+  def empty?(%{} = descr), do: memo_drop(descr_empty(descr, @empty_memo))
+  def empty?({_, _, _} = node), do: memo_drop(descr_empty(node, @empty_memo))
+
+  # Inlined so the functions given to them do not allocate closures.
+  @compile {:inline, memo_check: 3, memo_drop: 1, memo_not: 1}
 
   defp memo_check(key, memo, check) do
     case memo do
@@ -636,11 +639,6 @@ defmodule Module.Types.Descr do
   defp memo_drop({result, _memo}), do: result
 
   # Short-circuiting `and` and `or` over results that carry the memo.
-  defp memo_and({true, memo}, fun), do: fun.(memo)
-  defp memo_and({false, _memo} = result, _fun), do: result
-
-  defp memo_or({true, _memo} = result, _fun), do: result
-  defp memo_or({false, memo}, fun), do: fun.(memo)
 
   defp memo_not({result, memo}), do: {not result, memo}
 
@@ -663,13 +661,13 @@ defmodule Module.Types.Descr do
 
   defp memo_any([], memo, _fun), do: {false, memo}
 
-  defp empty_seen?(:term, memo), do: {false, memo}
+  defp descr_empty(:term, memo), do: {false, memo}
 
-  defp empty_seen?({_, _, _} = node, memo) do
-    memo_check(node, memo, &empty_seen?(expand_node(node), &1))
+  defp descr_empty({_, _, _} = node, memo) do
+    memo_check(node, memo, &descr_empty(expand_node(node), &1))
   end
 
-  defp empty_seen?(%{} = descr, memo) do
+  defp descr_empty(%{} = descr, memo) do
     case :maps.get(:dynamic, descr, descr) do
       :term ->
         {false, memo}
@@ -681,21 +679,27 @@ defmodule Module.Types.Descr do
         if Map.has_key?(descr, :atom) or Map.has_key?(descr, :bitmap) do
           {false, memo}
         else
-          memo_all([:tuple, :map, :list, :fun], memo, fn key, memo ->
-            case descr do
-              %{^key => value} -> empty_key?(key, value, memo)
-              %{} -> {true, memo}
-            end
-          end)
+          with {true, memo} <- descr_key_empty(descr, :tuple, memo),
+               {true, memo} <- descr_key_empty(descr, :map, memo),
+               {true, memo} <- descr_key_empty(descr, :list, memo) do
+            descr_key_empty(descr, :fun, memo)
+          end
         end
     end
   end
 
-  defp empty_key?(:fun, value, memo), do: fun_empty?(value, memo)
-  defp empty_key?(:map, value, memo), do: map_empty?(value, memo)
-  defp empty_key?(:list, value, memo), do: list_empty?(value, memo)
-  defp empty_key?(:tuple, value, memo), do: tuple_empty?(value, memo)
-  defp empty_key?(_, _value, memo), do: {false, memo}
+  defp descr_key_empty(descr, key, memo) do
+    case descr do
+      %{^key => value} -> empty_key(key, value, memo)
+      %{} -> {true, memo}
+    end
+  end
+
+  defp empty_key(:fun, value, memo), do: fun_empty(value, memo)
+  defp empty_key(:map, value, memo), do: map_empty(value, memo)
+  defp empty_key(:list, value, memo), do: list_empty(value, memo)
+  defp empty_key(:tuple, value, memo), do: tuple_empty(value, memo)
+  defp empty_key(_, _value, memo), do: {false, memo}
 
   @doc """
   Converts all floats or integers into numbers.
@@ -1159,10 +1163,10 @@ defmodule Module.Types.Descr do
   simplified in several cases according to which type is gradual or not.
   """
   def subtype?(left, right) do
-    memo_drop(subtype?(left, right, @empty_memo))
+    memo_drop(subtype(left, right, @empty_memo))
   end
 
-  defp subtype?(left, right, memo) do
+  defp subtype(left, right, memo) do
     left = unfold(left)
     right = unfold(right)
     is_grad_left = gradual?(left)
@@ -1171,56 +1175,59 @@ defmodule Module.Types.Descr do
     cond do
       is_grad_left and not is_grad_right ->
         left_dynamic = Map.get(left, :dynamic)
-        subtype_static?(left_dynamic, right, memo)
+        subtype_static(left_dynamic, right, memo)
 
       is_grad_right and not is_grad_left ->
         right_static = Map.delete(right, :dynamic)
-        subtype_static?(left, right_static, memo)
+        subtype_static(left, right_static, memo)
 
       true ->
-        subtype_static?(left, right, memo)
+        subtype_static(left, right, memo)
     end
   end
 
-  defp subtype_static?(left, right), do: memo_drop(subtype_static?(left, right, @empty_memo))
-  defp subtype_static?(same, same, memo), do: {true, memo}
-  defp subtype_static?(left, right, memo), do: empty_difference_subtype?(left, right, memo)
+  defp subtype_static?(left, right), do: memo_drop(subtype_static(left, right, @empty_memo))
+  defp subtype_static(same, same, memo), do: {true, memo}
+  defp subtype_static(left, right, memo), do: empty_difference_subtype(left, right, memo)
 
   # This function is designed to compute the difference during subtyping efficiently.
   # Do not use it for anything else.
-  defp empty_difference_subtype?(%{dynamic: dyn_left} = left, %{dynamic: dyn_right} = right, memo) do
+  defp empty_difference_subtype(%{dynamic: dyn_left} = left, %{dynamic: dyn_right} = right, memo) do
     # Dynamic will either exist on both sides or on none
-    empty_difference_subtype?(dyn_left, dyn_right, memo)
-    |> memo_and(
-      &empty_difference_subtype?(Map.delete(left, :dynamic), Map.delete(right, :dynamic), &1)
-    )
+    with {true, memo} <- empty_difference_subtype(dyn_left, dyn_right, memo) do
+      empty_difference_subtype(Map.delete(left, :dynamic), Map.delete(right, :dynamic), memo)
+    end
   end
 
-  defp empty_difference_subtype?(_left, :term, memo), do: {true, memo}
+  defp empty_difference_subtype(_left, :term, memo), do: {true, memo}
 
-  defp empty_difference_subtype?(left, right, memo) do
+  defp empty_difference_subtype(left, right, memo) do
     left = unfold(left)
     right = unfold(right)
 
-    iterator_empty_difference_subtype?(:maps.next(:maps.iterator(left)), right, memo)
+    iterator_empty_difference_subtype(:maps.next(:maps.iterator(left)), right, memo)
   end
 
-  defp iterator_empty_difference_subtype?({key, v1, iterator}, map, memo) do
-    case map do
-      %{^key => v2} ->
-        value = bare_difference(key, v1, v2)
+  defp iterator_empty_difference_subtype({key, v1, iterator}, map, memo) do
+    result =
+      case map do
+        %{^key => v2} ->
+          value = bare_difference(key, v1, v2)
 
-        if value in @empty_difference,
-          do: {true, memo},
-          else: empty_key?(key, value, memo)
+          if value in @empty_difference,
+            do: {true, memo},
+            else: empty_key(key, value, memo)
 
-      %{} ->
-        empty_key?(key, v1, memo)
+        %{} ->
+          empty_key(key, v1, memo)
+      end
+
+    with {true, memo} <- result do
+      iterator_empty_difference_subtype(:maps.next(iterator), map, memo)
     end
-    |> memo_and(&iterator_empty_difference_subtype?(:maps.next(iterator), map, &1))
   end
 
-  defp iterator_empty_difference_subtype?(:none, _map, memo), do: {true, memo}
+  defp iterator_empty_difference_subtype(:none, _map, memo), do: {true, memo}
 
   @doc """
   Check if a type is equal to another.
@@ -2133,7 +2140,7 @@ defmodule Module.Types.Descr do
 
     :lists.foldl(
       fn bdd_leaf(args, ret), {acc_return, memo} ->
-        case empty_seen?(bare_intersection(args_to_domain(args), type_input), memo) do
+        case descr_empty(bare_intersection(args_to_domain(args), type_input), memo) do
           {true, memo} -> {acc_return, memo}
           {false, memo} -> {bare_union(acc_return, ret), memo}
         end
@@ -2169,7 +2176,7 @@ defmodule Module.Types.Descr do
   # For the escape case, see Section 13.2 of
   # https://gldubc.github.io/assets/duboc-phd-thesis-typing-elixir.pdf
   defp aux_apply(result, _products, rets_reached, [], memo) do
-    case subtype?(rets_reached, result, memo) do
+    case subtype(rets_reached, result, memo) do
       {true, memo} -> {result, memo}
       {false, memo} -> {bare_union(result, rets_reached), memo}
     end
@@ -2211,7 +2218,7 @@ defmodule Module.Types.Descr do
 
         # All results from this branch are subsets of ret_refine,
         # so there is nothing to add if it is already in the result.
-        case subtype?(ret_refine, result, memo) do
+        case subtype(ret_refine, result, memo) do
           {true, memo} -> {result, memo}
           {false, memo} -> aux_apply(result, products, ret_refine, arrows, memo)
         end
@@ -2241,7 +2248,7 @@ defmodule Module.Types.Descr do
   defp product_difference([type | types], [arg | args], [meet | meets], acc_meet, acc, memo) do
     diff = bare_difference(type, arg)
 
-    case empty_seen?(diff, memo) do
+    case descr_empty(diff, memo) do
       {true, memo} ->
         product_difference(types, args, meets, [type | acc_meet], acc, memo)
 
@@ -2259,13 +2266,13 @@ defmodule Module.Types.Descr do
     do: :lists.filter(fn {pos, neg} -> not fun_line_empty?(pos, neg) end, bdd_to_dnf(bdd))
 
   # Check if all functions types for all arities are empty.
-  defp fun_empty?({:negation, _}, memo), do: {false, memo}
+  defp fun_empty({:negation, _}, memo), do: {false, memo}
 
-  defp fun_empty?({:union, repr}, memo) do
+  defp fun_empty({:union, repr}, memo) do
     memo_all(:maps.to_list(repr), memo, fn {arity, bdd}, memo ->
-      memo_check(empty_bdd_seen_key(arity, bdd), memo, fn memo ->
+      memo_check(empty_bdd_memo_key(arity, bdd), memo, fn memo ->
         memo_all(bdd_to_dnf(bdd), memo, fn {pos, neg}, memo ->
-          fun_line_empty?(pos, neg, memo)
+          fun_line_empty(pos, neg, memo)
         end)
       end)
     end)
@@ -2279,18 +2286,18 @@ defmodule Module.Types.Descr do
   # - `{[fun(1)], []}` is not empty
   # - `{[fun(integer() -> atom())], [fun(none() -> term())]}` is empty
   defp fun_line_empty?(positives, negatives),
-    do: memo_drop(fun_line_empty?(positives, negatives, @empty_memo))
+    do: memo_drop(fun_line_empty(positives, negatives, @empty_memo))
 
-  defp fun_line_empty?([], [], memo), do: {false, memo}
+  defp fun_line_empty([], [], memo), do: {false, memo}
 
   # With no positives, the line is the top function of its arity,
   # which is (none(), ..., none() -> term()).
-  defp fun_line_empty?([], [bdd_leaf(args, _) | _] = negatives, memo) do
+  defp fun_line_empty([], [bdd_leaf(args, _) | _] = negatives, memo) do
     top = bdd_leaf_new(:lists.map(fn _ -> none() end, args), term())
-    fun_line_empty?([top], negatives, memo)
+    fun_line_empty([top], negatives, memo)
   end
 
-  defp fun_line_empty?(positives, negatives, memo) do
+  defp fun_line_empty(positives, negatives, memo) do
     # Check if any negative function negates the whole positive intersection
     # e.g. (integer() -> atom()) is negated by:
     #
@@ -2301,8 +2308,10 @@ defmodule Module.Types.Descr do
     memo_any(negatives, memo, fn bdd_leaf(neg_arguments, neg_return), memo ->
       # Check if the negative function's domain is a supertype of the positive
       # domain and if the phi function determines emptiness.
-      subtype_static?(args_to_domain(neg_arguments), fetch_domain(positives), memo)
-      |> memo_and(&phi_starter(neg_arguments, neg_return, positives, &1))
+      with {true, memo} <-
+             subtype_static(args_to_domain(neg_arguments), fetch_domain(positives), memo) do
+        phi_starter(neg_arguments, neg_return, positives, memo)
+      end
     end)
   end
 
@@ -2336,14 +2345,14 @@ defmodule Module.Types.Descr do
     # we can simplify the phi function check to a direct subtyping test.
     # This avoids the expensive recursive phi computation by checking only that applying the
     # input to the positive intersection yields a subtype of the return
-    case disjoint_non_empty_domains?(arguments, positives, memo) do
+    case disjoint_non_empty_domains(arguments, positives, memo) do
       {:disjoint_non_empty, memo} ->
         {result, memo} = apply_disjoint(arguments, positives, memo)
-        subtype_static?(result, return, memo)
+        subtype_static(result, return, memo)
 
       {:non_empty, memo} ->
         {result, memo} = fun_apply_static(arguments, [positives], memo)
-        subtype_static?(result, return, memo)
+        subtype_static(result, return, memo)
 
       {nil, memo} ->
         # Initialize memoization cache for the recursive phi computation.
@@ -2358,11 +2367,15 @@ defmodule Module.Types.Descr do
   end
 
   defp phi(args, {b, t}, [], cache, memo) do
-    {result, memo} =
+    any_empty =
       memo_any(args, memo, fn {bool, typ}, memo ->
-        if bool, do: empty_seen?(typ, memo), else: {false, memo}
+        if bool, do: descr_empty(typ, memo), else: {false, memo}
       end)
-      |> memo_or(&if(b, do: empty_seen?(t, &1), else: {false, &1}))
+
+    {result, memo} =
+      with {false, memo} <- any_empty do
+        if b, do: descr_empty(t, memo), else: {false, memo}
+      end
 
     {result, Map.put(cache, {args, {b, t}, []}, result), memo}
   end
@@ -2381,7 +2394,7 @@ defmodule Module.Types.Descr do
         meet = bare_intersection(ret, return)
 
         {result1, cache, memo} =
-          case empty_seen?(meet, memo) do
+          case descr_empty(meet, memo) do
             {true, memo} -> {true, cache, memo}
             {false, memo} -> phi(args, {true, meet}, rest_positive, cache, memo)
           end
@@ -2405,7 +2418,7 @@ defmodule Module.Types.Descr do
     diff = bare_difference(arg, type)
 
     {result, cache, memo} =
-      case empty_seen?(diff, memo) do
+      case descr_empty(diff, memo) do
         {true, memo} ->
           {true, cache, memo}
 
@@ -2421,13 +2434,16 @@ defmodule Module.Types.Descr do
 
   defp phi_arguments([], _index, _args, _ret, _positives, cache, memo), do: {true, cache, memo}
 
-  defp disjoint_non_empty_domains?(arguments, positives, memo) do
+  defp disjoint_non_empty_domains(arguments, positives, memo) do
+    all_non_empty = memo_all(arguments, memo, &memo_not(descr_empty(&1, &2)))
+
     {non_empty?, memo} =
-      memo_all(arguments, memo, fn arg, memo -> memo_not(empty_seen?(arg, memo)) end)
-      |> memo_and(&all_non_empty_arguments?(positives, &1))
+      with {true, memo} <- all_non_empty do
+        all_non_empty_arguments(positives, memo)
+      end
 
     if non_empty? do
-      case all_disjoint_arguments?(positives, memo) do
+      case all_disjoint_arguments(positives, memo) do
         {true, memo} -> {:disjoint_non_empty, memo}
         {false, memo} -> {:non_empty, memo}
       end
@@ -2436,27 +2452,32 @@ defmodule Module.Types.Descr do
     end
   end
 
-  defp all_non_empty_arguments?(positives, memo) do
+  defp all_non_empty_arguments(positives, memo) do
     memo_all(positives, memo, fn bdd_leaf(args, _ret), memo ->
-      memo_all(args, memo, fn arg, memo -> memo_not(empty_seen?(arg, memo)) end)
+      memo_all(args, memo, fn arg, memo -> memo_not(descr_empty(arg, memo)) end)
     end)
   end
 
   # For two arguments to be disjoint, one of their types must be disjoint.
-  defp disjoint_arguments?([type1 | args1], [type2 | args2], memo) do
-    disjoint_seen?(type1, type2, memo)
-    |> memo_or(&disjoint_arguments?(args1, args2, &1))
+  defp disjoint_arguments([type1 | args1], [type2 | args2], memo) do
+    with {false, memo} <- descr_disjoint(type1, type2, memo) do
+      disjoint_arguments(args1, args2, memo)
+    end
   end
 
-  defp disjoint_arguments?([], [], memo), do: {false, memo}
+  defp disjoint_arguments([], [], memo), do: {false, memo}
 
-  defp all_disjoint_arguments?([], memo), do: {true, memo}
+  defp all_disjoint_arguments([], memo), do: {true, memo}
 
-  defp all_disjoint_arguments?([bdd_leaf(args, _) | rest], memo) do
-    memo_all(rest, memo, fn bdd_leaf(args_rest, _), memo ->
-      disjoint_arguments?(args, args_rest, memo)
-    end)
-    |> memo_and(&all_disjoint_arguments?(rest, &1))
+  defp all_disjoint_arguments([bdd_leaf(args, _) | rest], memo) do
+    all_disjoint =
+      memo_all(rest, memo, fn bdd_leaf(args_rest, _), memo ->
+        disjoint_arguments(args, args_rest, memo)
+      end)
+
+    with {true, memo} <- all_disjoint do
+      all_disjoint_arguments(rest, memo)
+    end
   end
 
   defp fun_union({tag1, repr1}, {tag2, repr2}) do
@@ -2821,9 +2842,11 @@ defmodule Module.Types.Descr do
         list_literals
       )
 
-    case empty_seen?(list, memo) |> memo_or(&empty_seen?(last, &1)) do
+    with {false, memo} <- descr_empty(list, memo),
+         {false, memo} <- descr_empty(last, memo) do
+      {{list, last}, memo}
+    else
       {true, memo} -> {:empty, memo}
-      {false, memo} -> {{list, last}, memo}
     end
   end
 
@@ -2997,20 +3020,23 @@ defmodule Module.Types.Descr do
   defp list_difference(bdd_leaf(:term, :term), bdd2), do: bdd_negation(bdd2)
   defp list_difference(bdd1, bdd2), do: bdd_difference(bdd1, bdd2)
 
-  defp list_empty?(@non_empty_list_top, memo), do: {false, memo}
-  defp list_empty?(bdd, memo), do: bdd_empty?(:list, bdd, memo)
+  defp list_empty(@non_empty_list_top, memo), do: {false, memo}
+  defp list_empty(bdd, memo), do: bdd_empty(:list, bdd, memo)
 
   # The memo is only read, see map_literal_intersection/6.
   defp list_line_intersection({list1, last1}, bdd_leaf(list2, last2), memo) do
     list = bare_intersection(list1, list2)
     last = bare_intersection(last1, last2)
 
-    if memo_drop(empty_seen?(list, memo) |> memo_or(&empty_seen?(last, &1))),
-      do: :empty,
-      else: {list, last}
+    with {false, memo} <- descr_empty(list, memo),
+         {false, _memo} <- descr_empty(last, memo) do
+      {list, last}
+    else
+      {true, _memo} -> :empty
+    end
   end
 
-  defp list_line_empty?(list_type, last_type, negs, memo) do
+  defp list_line_empty(list_type, last_type, negs, memo) do
     last_type = list_tail_unfold(last_type)
 
     # To make a list {list, last} empty with some negative lists:
@@ -3018,25 +3044,27 @@ defmodule Module.Types.Descr do
     # 2. Each of the list supertypes:
     #     a. either completely covers the type, if its last type is a supertype of the positive one,
     #     b. or it removes part of the last type.
-    empty_seen?(list_type, memo)
-    |> memo_or(&empty_seen?(last_type, &1))
-    |> memo_or(&list_line_negs_empty?(negs, list_type, last_type, &1))
-  end
-
-  defp list_line_negs_empty?([bdd_leaf(neg_type, neg_last) | negs], list_type, last_type, memo) do
-    case subtype_static?(list_type, neg_type, memo) do
-      {true, memo} ->
-        d = bare_difference(last_type, list_tail_unfold(neg_last))
-
-        empty_seen?(d, memo)
-        |> memo_or(&list_line_negs_empty?(negs, list_type, d, &1))
-
-      {false, memo} ->
-        list_line_negs_empty?(negs, list_type, last_type, memo)
+    with {false, memo} <- descr_empty(list_type, memo),
+         {false, memo} <- descr_empty(last_type, memo) do
+      list_line_negs_empty(negs, list_type, last_type, memo)
     end
   end
 
-  defp list_line_negs_empty?([], _list_type, _last_type, memo), do: {false, memo}
+  defp list_line_negs_empty([bdd_leaf(neg_type, neg_last) | negs], list_type, last_type, memo) do
+    case subtype_static(list_type, neg_type, memo) do
+      {true, memo} ->
+        d = bare_difference(last_type, list_tail_unfold(neg_last))
+
+        with {false, memo} <- descr_empty(d, memo) do
+          list_line_negs_empty(negs, list_type, d, memo)
+        end
+
+      {false, memo} ->
+        list_line_negs_empty(negs, list_type, last_type, memo)
+    end
+  end
+
+  defp list_line_negs_empty([], _list_type, _last_type, memo), do: {false, memo}
 
   defp non_empty_list_only?(descr), do: empty?(Map.delete(descr, :list))
 
@@ -3589,7 +3617,7 @@ defmodule Module.Types.Descr do
         fn _key, {type1, optional1?}, {type2, optional2?} ->
           optional? = optional1? and optional2?
           type = intersection_fun.(type1, type2)
-          if not optional? and memo_drop(empty_seen?(type, memo)), do: throw(:empty)
+          if not optional? and memo_drop(descr_empty(type, memo)), do: throw(:empty)
           {type, optional?}
         end,
         map1,
@@ -3638,7 +3666,7 @@ defmodule Module.Types.Descr do
      fields_merge_with_defaults(map1, default1, map2, default2, fn _key, {v1, o1}, {v2, o2} ->
        optional? = o1 and o2
        type = intersection_fun.(v1, v2)
-       if not optional? and memo_drop(empty_seen?(type, memo)), do: throw(:empty)
+       if not optional? and memo_drop(descr_empty(type, memo)), do: throw(:empty)
        {type, optional?}
      end)}
   end
@@ -3672,7 +3700,7 @@ defmodule Module.Types.Descr do
   defp map_domain_intersection_fields([{k, type1} | t1], [{_, type2} | t2], memo) do
     inter = bare_intersection(type1, type2)
 
-    if memo_drop(empty_seen?(inter, memo)) do
+    if memo_drop(descr_empty(inter, memo)) do
       map_domain_intersection_fields(t1, t2, memo)
     else
       [{k, inter} | map_domain_intersection_fields(t1, t2, memo)]
@@ -3717,7 +3745,7 @@ defmodule Module.Types.Descr do
     {v2, optional2?} = f2
     optional? = optional1? and optional2?
     type = intersection_fun.(v1, v2)
-    if not optional? and memo_drop(empty_seen?(type, memo)), do: throw(:empty)
+    if not optional? and memo_drop(descr_empty(type, memo)), do: throw(:empty)
 
     [
       {key, {type, optional?}}
@@ -3770,7 +3798,7 @@ defmodule Module.Types.Descr do
     {v2, optional2?} = f2
     optional? = optional1? and optional2?
     type = intersection_fun.(v1, v2)
-    if not optional? and memo_drop(empty_seen?(type, memo)), do: throw(:empty)
+    if not optional? and memo_drop(descr_empty(type, memo)), do: throw(:empty)
     [{key, {type, optional?}} | map_literal_intersection_closed(t1, t2, intersection_fun, memo)]
   end
 
@@ -5313,21 +5341,23 @@ defmodule Module.Types.Descr do
   end
 
   # Short-circuits if it finds a non-empty map line in the union.
-  defp map_empty?(bdd), do: memo_drop(map_empty?(bdd, @empty_memo))
-  defp map_empty?(bdd, memo), do: bdd_empty?(:map, bdd, memo)
+  defp map_empty?(bdd), do: memo_drop(map_empty(bdd, @empty_memo))
+  defp map_empty(bdd, memo), do: bdd_empty(:map, bdd, memo)
 
   defp map_line_empty?(tag, fields, negs),
-    do: memo_drop(map_line_empty?(tag, fields, negs, @empty_memo))
+    do: memo_drop(map_line_empty(tag, fields, negs, @empty_memo))
 
-  defp map_line_empty?(tag, fields, negs, memo) do
-    memo_any(fields_to_list(fields), memo, fn {_key, {type, optional?}}, memo ->
-      if optional?, do: {false, memo}, else: empty_seen?(type, memo)
-    end)
-    |> memo_or(fn memo ->
+  defp map_line_empty(tag, fields, negs, memo) do
+    any_empty =
+      memo_any(fields_to_list(fields), memo, fn {_key, {type, optional?}}, memo ->
+        if optional?, do: {false, memo}, else: descr_empty(type, memo)
+      end)
+
+    with {false, memo} <- any_empty do
       if map_line_avoids_negs?(fields, negs),
         do: {false, memo},
-        else: map_line_negs_empty?(tag, fields, negs, memo)
-    end)
+        else: map_line_negs_empty(tag, fields, negs, memo)
+    end
   end
 
   # If every negative requires a key that the positive may not have,
@@ -5360,34 +5390,34 @@ defmodule Module.Types.Descr do
   # These positives get checked once when calling map_line_empty?, and then every time
   # an intersection or difference is computed, its emptiness is checked again.
   # So they are all necessarily non-empty.
-  defp map_line_negs_empty?(_, _pos, [], memo), do: {false, memo}
+  defp map_line_negs_empty(_, _pos, [], memo), do: {false, memo}
 
-  defp map_line_negs_empty?(_, _, [bdd_leaf(:open, []) | _], memo), do: {true, memo}
+  defp map_line_negs_empty(_, _, [bdd_leaf(:open, []) | _], memo), do: {true, memo}
 
-  defp map_line_negs_empty?(:open, fs, [bdd_leaf(:closed, _) | negs], memo),
-    do: map_line_negs_empty?(:open, fs, negs, memo)
+  defp map_line_negs_empty(:open, fs, [bdd_leaf(:closed, _) | negs], memo),
+    do: map_line_negs_empty(:open, fs, negs, memo)
 
-  defp map_line_negs_empty?(tag, fields, [bdd_leaf(neg_tag, neg_fields) | negs], memo) do
+  defp map_line_negs_empty(tag, fields, [bdd_leaf(neg_tag, neg_fields) | negs], memo) do
     try do
-      case map_check_domain_keys?(tag, neg_tag, memo) do
+      case map_check_domain_keys(tag, neg_tag, memo) do
         {true, memo} ->
           if tag == :closed or neg_tag == :open do
             # This implements the same map line check as tuples
             case map_line_disjoint(fields, neg_fields, tag, neg_tag, [], memo) do
-              {:disjoint, memo} -> map_line_negs_empty?(tag, fields, negs, memo)
-              {entries, memo} -> map_line_meet_empty?(entries, tag, [], negs, memo)
+              {:disjoint, memo} -> map_line_negs_empty(tag, fields, negs, memo)
+              {entries, memo} -> map_line_meet_empty(entries, tag, [], negs, memo)
             end
           else
-            map_line_fields_empty?(fields, neg_fields, tag, neg_tag, fields, negs, memo)
+            map_line_fields_empty(fields, neg_fields, tag, neg_tag, fields, negs, memo)
           end
 
         {false, memo} ->
-          map_line_negs_empty?(tag, fields, negs, memo)
+          map_line_negs_empty(tag, fields, negs, memo)
       end
     catch
       # The memo goes back to the one of the try: forgetting the results
       # found since then is sound, see map_literal_intersection/6.
-      :closed -> map_line_negs_empty?(tag, fields, negs, memo)
+      :closed -> map_line_negs_empty(tag, fields, negs, memo)
     end
   end
 
@@ -5463,7 +5493,7 @@ defmodule Module.Types.Descr do
     disjoint =
       if optional? and neg_optional?,
         do: {false, memo},
-        else: disjoint_seen?(type, neg_type, memo)
+        else: descr_disjoint(type, neg_type, memo)
 
     case disjoint do
       {true, memo} ->
@@ -5475,11 +5505,11 @@ defmodule Module.Types.Descr do
   end
 
   # Walks the aligned fields, where t1 are the positive fields after each key.
-  defp map_line_meet_empty?([{key, f1, :covered, _t1} | entries], tag, acc_meet, negs, memo) do
-    map_line_meet_empty?(entries, tag, [{key, f1} | acc_meet], negs, memo)
+  defp map_line_meet_empty([{key, f1, :covered, _t1} | entries], tag, acc_meet, negs, memo) do
+    map_line_meet_empty(entries, tag, [{key, f1} | acc_meet], negs, memo)
   end
 
-  defp map_line_meet_empty?(
+  defp map_line_meet_empty(
          [{key, {type, optional?} = f1, {neg_type, neg_optional?}, t1} | entries],
          tag,
          acc_meet,
@@ -5489,19 +5519,19 @@ defmodule Module.Types.Descr do
     diff = bare_difference(type, neg_type)
     diff_optional? = optional? and not neg_optional?
 
-    case field_empty_seen?(diff, diff_optional?, memo) do
+    case field_empty(diff, diff_optional?, memo) do
       {true, memo} ->
         # The field is a subtype of the negative field, so their intersection is the field.
-        map_line_meet_empty?(entries, tag, [{key, f1} | acc_meet], negs, memo)
+        map_line_meet_empty(entries, tag, [{key, f1} | acc_meet], negs, memo)
 
       {false, memo} ->
         reverse_meet = :lists.reverse(acc_meet, [{key, {diff, diff_optional?}} | t1])
 
         # The meet is only computed if the difference is empty
-        case map_line_negs_empty?(tag, reverse_meet, negs, memo) do
+        case map_line_negs_empty(tag, reverse_meet, negs, memo) do
           {true, memo} ->
             meet = {bare_intersection(type, neg_type), optional? and neg_optional?}
-            map_line_meet_empty?(entries, tag, [{key, meet} | acc_meet], negs, memo)
+            map_line_meet_empty(entries, tag, [{key, meet} | acc_meet], negs, memo)
 
           {false, _memo} = result ->
             result
@@ -5509,9 +5539,9 @@ defmodule Module.Types.Descr do
     end
   end
 
-  defp map_line_meet_empty?([], _tag, _acc_meet, _negs, memo), do: {true, memo}
+  defp map_line_meet_empty([], _tag, _acc_meet, _negs, memo), do: {true, memo}
 
-  defp map_line_fields_empty?(
+  defp map_line_fields_empty(
          [{k1, f1} | t1],
          [{k2, _} | _] = l2,
          tag,
@@ -5527,7 +5557,7 @@ defmodule Module.Types.Descr do
       # The key is only in the positive map, which means the difference
       # with a negative open tag (all possible types) tag will surely be empty.
       neg_tag == :open ->
-        map_line_fields_empty?(t1, l2, tag, neg_tag, fields, negs, memo)
+        map_line_fields_empty(t1, l2, tag, neg_tag, fields, negs, memo)
 
       # In this case the difference will never be empty, so we can skip ahead.
       neg_tag == :closed and not optional1? ->
@@ -5536,12 +5566,13 @@ defmodule Module.Types.Descr do
       true ->
         f2 = map_key_tag_to_field(neg_tag)
 
-        map_line_fields_empty_recur?(k1, f1, f2, tag, fields, negs, memo)
-        |> memo_and(&map_line_fields_empty?(t1, l2, tag, neg_tag, fields, negs, &1))
+        with {true, memo} <- map_line_fields_empty_recur(k1, f1, f2, tag, fields, negs, memo) do
+          map_line_fields_empty(t1, l2, tag, neg_tag, fields, negs, memo)
+        end
     end
   end
 
-  defp map_line_fields_empty?(
+  defp map_line_fields_empty(
          [{k1, _} | _] = l1,
          [{k2, f2} | t2],
          tag,
@@ -5558,45 +5589,51 @@ defmodule Module.Types.Descr do
 
     if tag == :closed do
       if optional2? do
-        map_line_fields_empty?(l1, t2, tag, neg_tag, fields, negs, memo)
+        map_line_fields_empty(l1, t2, tag, neg_tag, fields, negs, memo)
       else
         throw(:closed)
       end
     else
       f1 = map_key_tag_to_field(tag)
 
-      map_line_fields_empty_recur?(k2, f1, f2, tag, fields, negs, memo)
-      |> memo_and(&map_line_fields_empty?(l1, t2, tag, neg_tag, fields, negs, &1))
+      with {true, memo} <- map_line_fields_empty_recur(k2, f1, f2, tag, fields, negs, memo) do
+        map_line_fields_empty(l1, t2, tag, neg_tag, fields, negs, memo)
+      end
     end
   end
 
-  defp map_line_fields_empty?([{key, f1} | t1], [{_, f2} | t2], tag, neg_tag, fields, negs, memo) do
-    map_line_fields_empty_recur?(key, f1, f2, tag, fields, negs, memo)
-    |> memo_and(&map_line_fields_empty?(t1, t2, tag, neg_tag, fields, negs, &1))
+  defp map_line_fields_empty([{key, f1} | t1], [{_, f2} | t2], tag, neg_tag, fields, negs, memo) do
+    with {true, memo} <- map_line_fields_empty_recur(key, f1, f2, tag, fields, negs, memo) do
+      map_line_fields_empty(t1, t2, tag, neg_tag, fields, negs, memo)
+    end
   end
 
-  defp map_line_fields_empty?(t1, t2, tag, neg_tag, fields, negs, memo) do
-    map_line_fields_pos_empty?(t1, map_key_tag_to_field(neg_tag), tag, fields, negs, memo)
-    |> memo_and(&map_line_fields_neg_empty?(t2, map_key_tag_to_field(tag), tag, fields, negs, &1))
+  defp map_line_fields_empty(t1, t2, tag, neg_tag, fields, negs, memo) do
+    with {true, memo} <-
+           map_line_fields_pos_empty(t1, map_key_tag_to_field(neg_tag), tag, fields, negs, memo) do
+      map_line_fields_neg_empty(t2, map_key_tag_to_field(tag), tag, fields, negs, memo)
+    end
   end
 
   # The remaining positive fields against the default field of the negative map.
-  defp map_line_fields_pos_empty?([{key, f1} | t1], f2, tag, fields, negs, memo) do
-    map_line_fields_empty_recur?(key, f1, f2, tag, fields, negs, memo)
-    |> memo_and(&map_line_fields_pos_empty?(t1, f2, tag, fields, negs, &1))
+  defp map_line_fields_pos_empty([{key, f1} | t1], f2, tag, fields, negs, memo) do
+    with {true, memo} <- map_line_fields_empty_recur(key, f1, f2, tag, fields, negs, memo) do
+      map_line_fields_pos_empty(t1, f2, tag, fields, negs, memo)
+    end
   end
 
-  defp map_line_fields_pos_empty?([], _f2, _tag, _fields, _negs, memo), do: {true, memo}
+  defp map_line_fields_pos_empty([], _f2, _tag, _fields, _negs, memo), do: {true, memo}
 
   # The remaining negative fields against the default field of the positive map.
-  defp map_line_fields_neg_empty?([{key, f2} | t2], f1, tag, fields, negs, memo) do
-    map_line_fields_empty_recur?(key, f1, f2, tag, fields, negs, memo)
-    |> memo_and(&map_line_fields_neg_empty?(t2, f1, tag, fields, negs, &1))
+  defp map_line_fields_neg_empty([{key, f2} | t2], f1, tag, fields, negs, memo) do
+    with {true, memo} <- map_line_fields_empty_recur(key, f1, f2, tag, fields, negs, memo) do
+      map_line_fields_neg_empty(t2, f1, tag, fields, negs, memo)
+    end
   end
 
-  defp map_line_fields_neg_empty?([], _f1, _tag, _fields, _negs, memo), do: {true, memo}
+  defp map_line_fields_neg_empty([], _f1, _tag, _fields, _negs, memo), do: {true, memo}
 
-  defp map_line_fields_empty_recur?(
+  defp map_line_fields_empty_recur(
          key,
          {v1, optional1?},
          {v2, optional2?},
@@ -5608,21 +5645,22 @@ defmodule Module.Types.Descr do
     diff = bare_difference(v1, v2)
     optional? = optional1? and not optional2?
 
-    field_empty_seen?(diff, optional?, memo)
-    |> memo_or(&map_line_negs_empty?(tag, fields_store(key, {diff, optional?}, fields), negs, &1))
+    with {false, memo} <- field_empty(diff, optional?, memo) do
+      map_line_negs_empty(tag, fields_store(key, {diff, optional?}, fields), negs, memo)
+    end
   end
 
   # Verify the domain condition from equation (22) in paper ICFP'23 https://www.irif.fr/~gc/papers/icfp23.pdf
   # which is that every domain key type in the positive map is a subtype
   # of the corresponding domain key type in the negative map.
-  defp map_check_domain_keys?(:closed, _, memo), do: {true, memo}
-  defp map_check_domain_keys?(_, :open, memo), do: {true, memo}
+  defp map_check_domain_keys(:closed, _, memo), do: {true, memo}
+  defp map_check_domain_keys(_, :open, memo), do: {true, memo}
 
   # An open map is a subtype iff the negative domains all accept term().
-  defp map_check_domain_keys?(:open, neg_domains, memo) do
+  defp map_check_domain_keys(:open, neg_domains, memo) do
     if fields_size(neg_domains) == length(@domain_key_types) do
       memo_all(fields_to_list(neg_domains), memo, fn {_domain_key, type}, memo ->
-        subtype_static?(term(), type, memo)
+        subtype_static(term(), type, memo)
       end)
     else
       {false, memo}
@@ -5630,16 +5668,16 @@ defmodule Module.Types.Descr do
   end
 
   # A positive domain is smaller than a closed map iff all its value types are empty.
-  defp map_check_domain_keys?(pos_domains, :closed, memo) do
+  defp map_check_domain_keys(pos_domains, :closed, memo) do
     memo_all(fields_to_list(pos_domains), memo, fn {_domain_key, type}, memo ->
-      empty_seen?(type, memo)
+      descr_empty(type, memo)
     end)
   end
 
   # Component-wise comparison of domains
-  defp map_check_domain_keys?(pos_domains, neg_domains, memo) do
+  defp map_check_domain_keys(pos_domains, neg_domains, memo) do
     memo_all(fields_to_list(pos_domains), memo, fn {domain_key, type}, memo ->
-      subtype_static?(type, fields_get(neg_domains, domain_key, none()), memo)
+      subtype_static(type, fields_get(neg_domains, domain_key, none()), memo)
     end)
   end
 
@@ -5929,8 +5967,8 @@ defmodule Module.Types.Descr do
   defp field_empty?({_value, true}), do: false
   defp field_empty?({value, false}), do: empty?(value)
 
-  defp field_empty_seen?(_value, true, memo), do: {false, memo}
-  defp field_empty_seen?(value, false, memo), do: empty_seen?(value, memo)
+  defp field_empty(_value, true, memo), do: {false, memo}
+  defp field_empty(value, false, memo), do: descr_empty(value, memo)
 
   ## Tuple
 
@@ -6053,15 +6091,15 @@ defmodule Module.Types.Descr do
   defp tuple_difference(bdd1, bdd2),
     do: bdd_difference(bdd1, bdd2)
 
-  defp tuple_line_empty?(tag, elements, negs, memo) do
-    case tuple_line_elements_empty?(elements, memo) do
+  defp tuple_line_empty(tag, elements, negs, memo) do
+    case tuple_line_elements_empty(elements, memo) do
       {true, memo} -> {true, memo}
       {false, memo} when negs == [] -> {false, memo}
-      {false, memo} -> tuple_line_negs_empty?(tag, elements, negs, memo)
+      {false, memo} -> tuple_line_negs_empty(tag, elements, negs, memo)
     end
   end
 
-  defp tuple_line_intersection({tag1, elements1}, bdd_leaf(tag2, elements2), _seen) do
+  defp tuple_line_intersection({tag1, elements1}, bdd_leaf(tag2, elements2), _memo) do
     case tuple_sizes_strategy(tag1, length(elements1), tag2, length(elements2)) do
       :disjoint ->
         :empty
@@ -6073,10 +6111,10 @@ defmodule Module.Types.Descr do
   end
 
   defp tuple_line_elements_empty?(elements),
-    do: memo_drop(tuple_line_elements_empty?(elements, @empty_memo))
+    do: memo_drop(tuple_line_elements_empty(elements, @empty_memo))
 
-  defp tuple_line_elements_empty?(elements, memo),
-    do: memo_any(elements, memo, &empty_seen?/2)
+  defp tuple_line_elements_empty(elements, memo),
+    do: memo_any(elements, memo, &descr_empty/2)
 
   defp zip_intersection([], types2, acc, _intersection_fun), do: :lists.reverse(acc, types2)
   defp zip_intersection(types1, [], acc, _intersection_fun), do: :lists.reverse(acc, types1)
@@ -6085,21 +6123,21 @@ defmodule Module.Types.Descr do
     zip_intersection(rest1, rest2, [intersection_fun.(type1, type2) | acc], intersection_fun)
   end
 
-  defp tuple_empty?(bdd), do: memo_drop(tuple_empty?(bdd, @empty_memo))
+  defp tuple_empty?(bdd), do: memo_drop(tuple_empty(bdd, @empty_memo))
 
-  defp tuple_empty?(bdd, memo), do: bdd_empty?(:tuple, bdd, memo)
+  defp tuple_empty(bdd, memo), do: bdd_empty(:tuple, bdd, memo)
 
   defp tuple_line_negs_empty?(tag, elements, negs),
-    do: memo_drop(tuple_line_negs_empty?(tag, elements, negs, @empty_memo))
+    do: memo_drop(tuple_line_negs_empty(tag, elements, negs, @empty_memo))
 
-  defp tuple_line_negs_empty?(_, _, [], memo), do: {false, memo}
+  defp tuple_line_negs_empty(_, _, [], memo), do: {false, memo}
 
   # Open empty negation makes it empty
-  defp tuple_line_negs_empty?(_, _, [bdd_leaf(:open, []) | _], memo), do: {true, memo}
+  defp tuple_line_negs_empty(_, _, [bdd_leaf(:open, []) | _], memo), do: {true, memo}
   # Open positive can't be emptied by a single closed negative
-  defp tuple_line_negs_empty?(:open, _pos, [bdd_leaf(:closed, _)], memo), do: {false, memo}
+  defp tuple_line_negs_empty(:open, _pos, [bdd_leaf(:closed, _)], memo), do: {false, memo}
 
-  defp tuple_line_negs_empty?(tag, elements, [bdd_leaf(neg_tag, neg_elements) | negs], memo) do
+  defp tuple_line_negs_empty(tag, elements, [bdd_leaf(neg_tag, neg_elements) | negs], memo) do
     n = length(elements)
     m = length(neg_elements)
 
@@ -6107,18 +6145,20 @@ defmodule Module.Types.Descr do
     # 1. When removing larger tuples from a fixed-size positive tuple
     # 2. When removing smaller tuples from larger tuples
     if (tag == :closed and n < m) or (neg_tag == :closed and n > m) do
-      tuple_line_negs_empty?(tag, elements, negs, memo)
+      tuple_line_negs_empty(tag, elements, negs, memo)
     else
       # Compute all meets upfront. If any of them is empty, the negative tuple
       # is disjoint from the line, so we skip it before splitting the line on
       # earlier elements.
       case tuple_elements_meets(elements, neg_elements, [], memo) do
         {:disjoint, memo} ->
-          tuple_line_negs_empty?(tag, elements, negs, memo)
+          tuple_line_negs_empty(tag, elements, negs, memo)
 
         {meets, memo} ->
-          tuple_elements_empty?([], tag, elements, neg_elements, meets, negs, memo)
-          |> memo_and(&tuple_empty_arity?(n, m, tag, elements, neg_tag, negs, &1))
+          with {true, memo} <-
+                 tuple_elements_empty([], tag, elements, neg_elements, meets, negs, memo) do
+            tuple_empty_arity(n, m, tag, elements, neg_tag, negs, memo)
+          end
       end
     end
   end
@@ -6135,16 +6175,16 @@ defmodule Module.Types.Descr do
 
     meet = bare_intersection(ty, neg_type)
 
-    case empty_seen?(meet, memo) do
+    case descr_empty(meet, memo) do
       {true, memo} -> {:disjoint, memo}
       {false, memo} -> tuple_elements_meets(elements, neg_elements, [meet | acc], memo)
     end
   end
 
   # Recursively check elements for emptiness
-  defp tuple_elements_empty?(_, _, _, [], _, _, memo), do: {true, memo}
+  defp tuple_elements_empty(_, _, _, [], _, _, memo), do: {true, memo}
 
-  defp tuple_elements_empty?(
+  defp tuple_elements_empty(
          acc_meet,
          tag,
          elements,
@@ -6162,42 +6202,43 @@ defmodule Module.Types.Descr do
 
     diff = bare_difference(ty, neg_type)
 
-    case empty_seen?(diff, memo) do
+    case descr_empty(diff, memo) do
       {true, memo} ->
         # The element is a subtype of the negative element, so their intersection is ty.
-        tuple_elements_empty?([ty | acc_meet], tag, elements, neg_elements, meets, negs, memo)
+        tuple_elements_empty([ty | acc_meet], tag, elements, neg_elements, meets, negs, memo)
 
       {false, memo} ->
-        tuple_line_negs_empty?(tag, :lists.reverse(acc_meet, [diff | elements]), negs, memo)
-        |> memo_and(
-          &tuple_elements_empty?([meet | acc_meet], tag, elements, neg_elements, meets, negs, &1)
-        )
+        diff_elements = :lists.reverse(acc_meet, [diff | elements])
+
+        with {true, memo} <- tuple_line_negs_empty(tag, diff_elements, negs, memo) do
+          tuple_elements_empty([meet | acc_meet], tag, elements, neg_elements, meets, negs, memo)
+        end
     end
   end
 
   # Determines if the set difference is empty when:
   # - Positive tuple: {tag, elements} of size n
   # - Negative tuple: open or closed tuples of size m
-  defp tuple_empty_arity?(_n, _m, :closed, _elements, _neg_tag, _negs, memo), do: {true, memo}
+  defp tuple_empty_arity(_n, _m, :closed, _elements, _neg_tag, _negs, memo), do: {true, memo}
 
-  defp tuple_empty_arity?(n, m, _tag, elements, neg_tag, negs, memo) do
+  defp tuple_empty_arity(n, m, _tag, elements, neg_tag, negs, memo) do
     # The tuples to consider are all those of size n to m - 1, and if the negative tuple is
     # closed, we also need to consider tuples of size at least m + 1.
-    tuple_empty_sizes?(n, m, elements, negs, memo)
-    |> memo_and(fn memo ->
+    with {true, memo} <- tuple_empty_sizes(n, m, elements, negs, memo) do
       if neg_tag == :open,
         do: {true, memo},
-        else: tuple_line_negs_empty?(:open, tuple_fill(elements, m + 1), negs, memo)
-    end)
+        else: tuple_line_negs_empty(:open, tuple_fill(elements, m + 1), negs, memo)
+    end
   end
 
   # Checks the closed tuples of sizes n to m - 1.
-  defp tuple_empty_sizes?(n, m, elements, negs, memo) when n < m do
-    tuple_line_negs_empty?(:closed, tuple_fill(elements, n), negs, memo)
-    |> memo_and(&tuple_empty_sizes?(n + 1, m, elements, negs, &1))
+  defp tuple_empty_sizes(n, m, elements, negs, memo) when n < m do
+    with {true, memo} <- tuple_line_negs_empty(:closed, tuple_fill(elements, n), negs, memo) do
+      tuple_empty_sizes(n + 1, m, elements, negs, memo)
+    end
   end
 
-  defp tuple_empty_sizes?(_n, _m, _elements, _negs, memo), do: {true, memo}
+  defp tuple_empty_sizes(_n, _m, _elements, _negs, memo), do: {true, memo}
 
   defp tuple_eliminate_negations(tag, elements, negs) do
     :lists.foldl(
@@ -7664,64 +7705,66 @@ defmodule Module.Types.Descr do
   end
 
   defp non_disjoint_intersection?(left, right),
-    do: memo_drop(non_disjoint_intersection?(left, right, @empty_memo))
+    do: memo_drop(non_disjoint_intersection(left, right, @empty_memo))
 
-  defp non_disjoint_intersection?(left, right, memo) do
+  defp non_disjoint_intersection(left, right, memo) do
     # Erlang maps:intersect_with/3 has to preserve the order in combiner.
     # We don't care about the order, so we have a faster implementation.
     if map_size(left) > map_size(right) do
-      iterator_non_disjoint_intersection?(:maps.next(:maps.iterator(right)), left, memo)
+      iterator_non_disjoint_intersection(:maps.next(:maps.iterator(right)), left, memo)
     else
-      iterator_non_disjoint_intersection?(:maps.next(:maps.iterator(left)), right, memo)
+      iterator_non_disjoint_intersection(:maps.next(:maps.iterator(left)), right, memo)
     end
   end
 
-  # Maps, tuples, and lists are checked lazily, see bdd_disjoint?/4.
-  defp iterator_non_disjoint_intersection?({key, v1, iterator}, map, memo)
+  # Maps, tuples, and lists are checked lazily, see bdd_disjoint/4.
+  defp iterator_non_disjoint_intersection({key, v1, iterator}, map, memo)
        when key in [:map, :tuple, :list] do
     case map do
       %{^key => v2} ->
-        bdd_disjoint?(key, v1, v2, memo)
-        |> memo_not()
-        |> memo_or(&iterator_non_disjoint_intersection?(:maps.next(iterator), map, &1))
+        case bdd_disjoint(key, v1, v2, memo) do
+          {true, memo} -> iterator_non_disjoint_intersection(:maps.next(iterator), map, memo)
+          {false, memo} -> {true, memo}
+        end
 
       %{} ->
-        iterator_non_disjoint_intersection?(:maps.next(iterator), map, memo)
+        iterator_non_disjoint_intersection(:maps.next(iterator), map, memo)
     end
   end
 
-  defp iterator_non_disjoint_intersection?({key, v1, iterator}, map, memo) do
+  defp iterator_non_disjoint_intersection({key, v1, iterator}, map, memo) do
     with %{^key => v2} <- map,
-         value when value not in @empty_intersection <- bare_intersection(key, v1, v2),
-         {false, memo} <- empty_key?(key, value, memo) do
-      {true, memo}
+         value when value not in @empty_intersection <- bare_intersection(key, v1, v2) do
+      case empty_key(key, value, memo) do
+        {true, memo} -> iterator_non_disjoint_intersection(:maps.next(iterator), map, memo)
+        {false, memo} -> {true, memo}
+      end
     else
-      {true, memo} -> iterator_non_disjoint_intersection?(:maps.next(iterator), map, memo)
-      _ -> iterator_non_disjoint_intersection?(:maps.next(iterator), map, memo)
+      _ -> iterator_non_disjoint_intersection(:maps.next(iterator), map, memo)
     end
   end
 
-  defp iterator_non_disjoint_intersection?(:none, _map, memo), do: {false, memo}
+  defp iterator_non_disjoint_intersection(:none, _map, memo), do: {false, memo}
 
   # Checks if the intersection of two BDDs of the given kind is empty
   # without computing it. We walk the lines of the first BDD, accumulating
   # its positives and negatives, and then check the lines of the second BDD
   # starting from them, stopping as soon as a non-empty line is found.
-  defp bdd_disjoint?(_kind, :bdd_bot, _bdd2, memo), do: {true, memo}
-  defp bdd_disjoint?(_kind, _bdd1, :bdd_bot, memo), do: {true, memo}
-  defp bdd_disjoint?(kind, bdd, bdd, memo), do: empty_key?(kind, bdd, memo)
+  defp bdd_disjoint(_kind, :bdd_bot, _bdd2, memo), do: {true, memo}
+  defp bdd_disjoint(_kind, _bdd1, :bdd_bot, memo), do: {true, memo}
+  defp bdd_disjoint(kind, bdd, bdd, memo), do: empty_key(kind, bdd, memo)
 
-  defp bdd_disjoint?(kind, bdd1, bdd2, memo) do
+  defp bdd_disjoint(kind, bdd1, bdd2, memo) do
     memo_check([{:disjoint, kind}, bdd1 | bdd2], memo, fn memo ->
-      bdd_lines_empty?(kind, bdd_line_top(kind), [], bdd1, bdd2, memo)
+      bdd_lines_empty(kind, bdd_line_top(kind), [], bdd1, bdd2, memo)
     end)
   end
 
   # Checks if all lines of a BDD of the given kind are empty, stopping as
   # soon as it finds a non-empty one, where `memo` tracks recursive types.
-  defp bdd_empty?(kind, bdd, memo) do
-    memo_check(empty_bdd_seen_key(kind, bdd), memo, fn memo ->
-      bdd_lines_empty?(kind, bdd_line_top(kind), [], bdd, :bdd_top, memo)
+  defp bdd_empty(kind, bdd, memo) do
+    memo_check(empty_bdd_memo_key(kind, bdd), memo, fn memo ->
+      bdd_lines_empty(kind, bdd_line_top(kind), [], bdd, :bdd_top, memo)
     end)
   end
 
@@ -7730,30 +7773,30 @@ defmodule Module.Types.Descr do
   # whole subtrees as soon as their positives are disjoint. Once a line reaches
   # the top, it continues into `next`, which allows us to check the lines of
   # the intersection of two BDDs without computing it.
-  defp bdd_lines_empty?(_kind, _pos, _negs, :bdd_bot, _next, memo), do: {true, memo}
+  defp bdd_lines_empty(_kind, _pos, _negs, :bdd_bot, _next, memo), do: {true, memo}
 
-  defp bdd_lines_empty?(kind, pos, negs, :bdd_top, :bdd_top, memo),
-    do: bdd_line_empty?(kind, pos, negs, memo)
+  defp bdd_lines_empty(kind, pos, negs, :bdd_top, :bdd_top, memo),
+    do: bdd_line_empty(kind, pos, negs, memo)
 
-  defp bdd_lines_empty?(kind, pos, negs, :bdd_top, next, memo),
-    do: bdd_lines_empty?(kind, pos, negs, next, :bdd_top, memo)
+  defp bdd_lines_empty(kind, pos, negs, :bdd_top, next, memo),
+    do: bdd_lines_empty(kind, pos, negs, next, :bdd_top, memo)
 
-  defp bdd_lines_empty?(kind, pos, negs, bdd_leaf(_, _) = lit, next, memo) do
-    case bdd_line_intersection(kind, pos, lit, memo) do
-      :empty -> {true, memo}
-      pos -> bdd_lines_empty?(kind, pos, negs, :bdd_top, next, memo)
+  defp bdd_lines_empty(kind, pos, negs, bdd_leaf(_, _) = lit, next, memo),
+    do: bdd_lines_meet_empty(kind, pos, lit, negs, :bdd_top, next, memo)
+
+  defp bdd_lines_empty(kind, pos, negs, {_, lit, c, u, d}, next, memo) do
+    with {true, memo} <- bdd_lines_empty(kind, pos, [lit | negs], d, next, memo),
+         {true, memo} <- bdd_lines_meet_empty(kind, pos, lit, negs, c, next, memo) do
+      bdd_lines_empty(kind, pos, negs, u, next, memo)
     end
   end
 
-  defp bdd_lines_empty?(kind, pos, negs, {_, lit, c, u, d}, next, memo) do
-    bdd_lines_empty?(kind, pos, [lit | negs], d, next, memo)
-    |> memo_and(fn memo ->
-      case bdd_line_intersection(kind, pos, lit, memo) do
-        :empty -> {true, memo}
-        pos -> bdd_lines_empty?(kind, pos, negs, c, next, memo)
-      end
-    end)
-    |> memo_and(&bdd_lines_empty?(kind, pos, negs, u, next, &1))
+  # Checks the lines of the BDD with the intersection of pos and lit as positive.
+  defp bdd_lines_meet_empty(kind, pos, lit, negs, bdd, next, memo) do
+    case bdd_line_intersection(kind, pos, lit, memo) do
+      :empty -> {true, memo}
+      pos -> bdd_lines_empty(kind, pos, negs, bdd, next, memo)
+    end
   end
 
   # Converts a BDD of the given kind to DNF lines with the intersection of
@@ -7783,14 +7826,14 @@ defmodule Module.Types.Descr do
     bdd_lines_to_dnf(kind, acc, pos, [lit | negs], d, memo)
   end
 
-  defp bdd_line_empty?(:map, {tag, fields}, negs, memo),
-    do: map_line_empty?(tag, fields, negs, memo)
+  defp bdd_line_empty(:map, {tag, fields}, negs, memo),
+    do: map_line_empty(tag, fields, negs, memo)
 
-  defp bdd_line_empty?(:tuple, {tag, elements}, negs, memo),
-    do: tuple_line_empty?(tag, elements, negs, memo)
+  defp bdd_line_empty(:tuple, {tag, elements}, negs, memo),
+    do: tuple_line_empty(tag, elements, negs, memo)
 
-  defp bdd_line_empty?(:list, {list, last}, negs, memo),
-    do: list_line_empty?(list, last, negs, memo)
+  defp bdd_line_empty(:list, {list, last}, negs, memo),
+    do: list_line_empty(list, last, negs, memo)
 
   defp bdd_line_top(:map), do: {:open, []}
   defp bdd_line_top(:tuple), do: {:open, []}
@@ -7803,13 +7846,13 @@ defmodule Module.Types.Descr do
 
   # Checks if two static types are disjoint during emptiness checks.
   # Recursive and gradual types fall back to checking the intersection.
-  defp disjoint_seen?(left, right, memo)
+  defp descr_disjoint(left, right, memo)
        when is_map(left) and is_map(right) and
               not is_map_key(left, :dynamic) and not is_map_key(right, :dynamic) do
-    memo_not(non_disjoint_intersection?(left, right, memo))
+    memo_not(non_disjoint_intersection(left, right, memo))
   end
 
-  defp disjoint_seen?(left, right, memo), do: empty_seen?(bare_intersection(left, right), memo)
+  defp descr_disjoint(left, right, memo), do: descr_empty(bare_intersection(left, right), memo)
 
   defp non_empty_map_or([head | tail], fun) do
     Enum.reduce(tail, fun.(head), &{:or, [], [&2, fun.(&1)]})
