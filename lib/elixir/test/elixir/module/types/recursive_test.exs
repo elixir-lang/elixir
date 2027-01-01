@@ -1080,6 +1080,36 @@ defmodule Module.Types.RecursiveTest do
                "dynamic(%{a: recur(t1, %{a: t1} or nil)} or integer()) or %{a: recur(t1, %{a: t1} or nil)}"
     end
 
+    test "hides the empty literals of lower bounds" do
+      # The lower bound of {:leaf, dynamic()} is {:leaf, none()}
+      x =
+        recursive(:x, %{
+          x:
+            {:or, atom([nil]),
+             {:or, {:tuple, [atom([:leaf]), dynamic()]}, {:tuple, [{:var, :x}]}}}
+        })
+
+      assert to_quoted_string(x) ==
+               "dynamic(nil or {:leaf, term()} or {recur(t1, nil or {:leaf, term()} or {t1})}) or nil or\n  {recur(t1, nil or {t1})}"
+
+      m =
+        recursive(:m, %{
+          m:
+            {:or, {:closed_map, [leaf: {dynamic(), false}]},
+             {:closed_map, [x: {integer(), false}]}}
+        })
+
+      assert to_quoted_string(m) == "dynamic(%{leaf: term()}) or %{x: integer()}"
+
+      t =
+        recursive(:t, %{
+          t: {:or, {:tuple, [atom([:leaf]), dynamic()]}, {:tuple, [atom([:x]), integer()]}}
+        })
+
+      assert to_quoted_string(t) ==
+               "dynamic({:leaf, term()} and not {:x, integer()}) or {:x, integer()}"
+    end
+
     test "lifts dynamic types out of equations" do
       # Negative positions take the opposite bound
       assert equal?(

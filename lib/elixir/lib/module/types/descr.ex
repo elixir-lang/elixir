@@ -270,29 +270,20 @@ defmodule Module.Types.Descr do
   defp rec_eval({:non_empty_list, type, tail}, key, env),
     do: non_empty_list(rec_node(type, key, env), rec_node(tail, key, env))
 
-  # Lower bounds of dynamic() are none(), which empties tuples and maps.
-  defp rec_eval({tag, types}, key, env) when tag in [:tuple, :open_tuple] do
-    types = :lists.map(&rec_node(&1, key, env), types)
+  defp rec_eval({:tuple, types}, key, env),
+    do: tuple(:lists.map(&rec_node(&1, key, env), types))
 
-    cond do
-      @none in types -> @none
-      tag == :tuple -> tuple(types)
-      true -> open_tuple(types)
-    end
-  end
+  defp rec_eval({:open_tuple, types}, key, env),
+    do: open_tuple(:lists.map(&rec_node(&1, key, env), types))
 
   defp rec_eval({:fun, args, return}, key, env),
     do: fun(:lists.map(&rec_node(&1, key, env), args), rec_node(return, key, env))
 
-  defp rec_eval({tag, pairs}, key, env) when tag in [:closed_map, :open_map] do
-    pairs = rec_pairs(pairs, key, env)
+  defp rec_eval({:closed_map, pairs}, key, env),
+    do: closed_map(rec_pairs(pairs, key, env))
 
-    cond do
-      Enum.any?(pairs, &match?({_, {value, false}} when value == @none, &1)) -> @none
-      tag == :closed_map -> closed_map(pairs)
-      true -> open_map(pairs)
-    end
-  end
+  defp rec_eval({:open_map, pairs}, key, env),
+    do: open_map(rec_pairs(pairs, key, env))
 
   defp rec_pairs(pairs, key, env) do
     :lists.map(
@@ -1046,7 +1037,14 @@ defmodule Module.Types.Descr do
         :list -> {:non_empty_list, [], [{:term, [], []}, {:term, [], []}]}
       end
 
-    boolean_to_quoted(bdd, all_values, &recursive_literal_to_quoted(key, &1, recur, opts))
+    bdd
+    |> bdd_to_dnf()
+    |> Enum.flat_map(fn {pos, negs} ->
+      if Enum.any?(pos, &recursive_empty_literal?(key, &1)),
+        do: [],
+        else: [{pos, Enum.reject(negs, &recursive_empty_literal?(key, &1))}]
+    end)
+    |> dnf_to_quoted(all_values, &recursive_literal_to_quoted(key, &1, recur, opts))
   end
 
   defp recursive_component_to_quoted(key, value, recur, opts),
@@ -1090,8 +1088,22 @@ defmodule Module.Types.Descr do
   defp recursive_literal_to_quoted(:fun, bdd_leaf(args, return), recur, opts),
     do: {:__block__, [], [[{:->, [], [Enum.map(args, &recur.(&1, opts)), recur.(return, opts)]}]]}
 
-  defp boolean_to_quoted(bdd, all_values, literal_to_quoted) do
-    Enum.map(bdd_to_dnf(bdd), fn {pos, negs} ->
+  # Literals with a none() element or required field are empty, such as the
+  # lower bound of {:leaf, dynamic()} in recursive types. We check them
+  # syntactically, as checking the emptiness of recursive types may loop.
+  defp recursive_empty_literal?(:tuple, bdd_leaf(_tag, elements)),
+    do: Enum.any?(elements, &(&1 == @none))
+
+  defp recursive_empty_literal?(:map, bdd_leaf(_tag, fields)),
+    do: Enum.any?(fields, fn {_key, {type, optional?}} -> type == @none and not optional? end)
+
+  defp recursive_empty_literal?(_key, _literal), do: false
+
+  defp boolean_to_quoted(bdd, all_values, literal_to_quoted),
+    do: dnf_to_quoted(bdd_to_dnf(bdd), all_values, literal_to_quoted)
+
+  defp dnf_to_quoted(dnf, all_values, literal_to_quoted) do
+    Enum.map(dnf, fn {pos, negs} ->
       positive =
         case Enum.map(pos, literal_to_quoted) do
           [] -> all_values
@@ -3934,10 +3946,6 @@ defmodule Module.Types.Descr do
     )
   end
 
-  defp map_bdd_to_dnf_with_empty(bdd) do
-    bdd_lines_to_dnf(:map, [], {:open, []}, [], bdd, @empty_memo) |> Enum.reverse()
-  end
-
   # The memo is only read, see map_literal_intersection/6.
   defp map_line_intersection({tag, fields}, bdd_leaf(next_tag, next_fields), memo) do
     try do
@@ -5791,8 +5799,9 @@ defmodule Module.Types.Descr do
 
   defp map_to_quoted(bdd, recur, opts) do
     bdd
-    |> map_bdd_to_dnf_with_empty()
+    |> map_bdd_to_dnf_remove_empty()
     |> Enum.flat_map(fn {tag, fields, negs} ->
+      negs = Enum.reject(negs, fn bdd_leaf(tag, fields) -> map_line_empty?(tag, fields, []) end)
       opt_map_eliminate_while_negs_decrease(tag, fields, negs)
     end)
     |> opt_map_fusion()
@@ -6465,6 +6474,10 @@ defmodule Module.Types.Descr do
 
   defp tuple_to_quoted(bdd, recur, opts) do
     tuple_bdd_to_dnf_with_negations(bdd)
+    |> Enum.map(fn {tag, elements, negs} ->
+      {tag, elements,
+       Enum.reject(negs, fn bdd_leaf(_, elements) -> tuple_line_elements_empty?(elements) end)}
+    end)
     |> opt_tuple_fusion()
     |> Enum.map(&tuple_literal_to_quoted(&1, recur, opts))
   end
