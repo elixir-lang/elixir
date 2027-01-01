@@ -3118,6 +3118,10 @@ defmodule Module.Types.Descr do
 
   defp list_hd_static(:term), do: :term
 
+  # The negations can be ignored. list_bdd_to_pos_dnf/1 already removed the
+  # ones whose element type is a supertype of the line's, and the others
+  # cannot remove a head: a list with one more element outside of them
+  # escapes all of them.
   defp list_hd_static(%{list: bdd}) do
     list_bdd_to_pos_dnf(bdd)
     |> Enum.reduce(none(), fn {list, _last, _negs}, acc -> opt_union(acc, list) end)
@@ -3159,21 +3163,83 @@ defmodule Module.Types.Descr do
 
   defp list_tl_static(:term), do: :term
 
-  defp list_tl_static(%{list: bdd} = descr) do
-    initial =
-      case descr do
-        %{bitmap: bitmap} when (bitmap &&& @bit_empty_list) != 0 ->
-          %{list: bdd, bitmap: @bit_empty_list}
+  # Optimization: a single list reuses its leaf
+  defp list_tl_static(%{list: bdd_leaf(list, last) = leaf}) do
+    cond do
+      list == :term and last == :term -> :term
+      empty?(list) or empty?(last) -> none()
+      true -> bare_union(list_tail_unfold(last), %{list: leaf})
+    end
+  end
 
-        %{} ->
-          %{list: bdd}
-      end
-
-    list_bdd_to_pos_dnf(bdd)
-    |> Enum.reduce(initial, fn {_list, last, _negs}, acc -> opt_union(acc, last) end)
+  defp list_tl_static(%{list: bdd}) do
+    :lists.foldl(
+      fn {list, last, negs}, acc -> opt_union(list_line_tl(list, last, negs), acc) end,
+      none(),
+      list_bdd_to_pos_dnf(bdd)
+    )
   end
 
   defp list_tl_static(%{}), do: none()
+
+  # A line `non_empty_list(list, last)` has the same values as the pair
+  # `{list, tail}`, where `tail` is `last or non_empty_list(list, last)`,
+  # and so do its negations. A tail is removed only when the negations
+  # that contain it remove all heads with it. The negations whose list
+  # type is a supertype of the line's were already subtracted from `last`
+  # by list_bdd_to_pos_dnf/1, so the others must cover the list type
+  # together. For example, the lists in `non_empty_list(:a or :b)` that
+  # are neither `non_empty_list(:a)` nor `non_empty_list(:b)` never end
+  # in `[]`. When they do not cover it, the tail is kept whole.
+  defp list_line_tl(list, last, []), do: list_tail(list, last)
+
+  defp list_line_tl(list, last, negs) do
+    tail = list_tail(list, last)
+
+    cover =
+      :lists.foldl(fn bdd_leaf(neg_list, _), acc -> bare_union(neg_list, acc) end, none(), negs)
+
+    if subtype?(list, cover) do
+      list_split_tails(negs, [{list, tail}])
+    else
+      tail
+    end
+  end
+
+  # Subtracts each negation from the pairs, splitting each of them into
+  # the heads outside of the negation, which keep their tail, and the
+  # heads inside of it, which lose the negation's tail.
+  defp list_split_tails([bdd_leaf(neg_list, neg_last) | negs], pairs) do
+    neg_tail = list_tail(neg_list, neg_last)
+
+    pairs =
+      :lists.foldl(
+        fn {list, tail}, acc ->
+          inside = bare_intersection(list, neg_list)
+          tail_diff = bare_difference(tail, neg_tail)
+
+          acc =
+            if empty?(inside) or empty?(tail_diff),
+              do: acc,
+              else: [{inside, tail_diff} | acc]
+
+          outside = bare_difference(list, neg_list)
+          if empty?(outside), do: acc, else: [{outside, tail} | acc]
+        end,
+        [],
+        pairs
+      )
+
+    list_split_tails(negs, pairs)
+  end
+
+  defp list_split_tails([], pairs),
+    do: :lists.foldl(fn {_list, tail}, acc -> opt_union(tail, acc) end, none(), pairs)
+
+  defp list_tail(:term, :term), do: :term
+
+  defp list_tail(list, last),
+    do: bare_union(list_tail_unfold(last), %{list: list_new(list, last)})
 
   defp list_to_quoted(bdd, empty?, recur, opts) do
     dnf = list_normalize(bdd)
