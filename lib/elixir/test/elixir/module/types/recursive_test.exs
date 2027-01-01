@@ -282,6 +282,21 @@ defmodule Module.Types.RecursiveTest do
       assert unfold(x) == unfold(x)
     end
 
+    test "accepts any variable name" do
+      # {:not, {:var, true}} has the shape of a map field
+      refute empty?(
+               recursive(true, %{true => {:or, atom([nil]), {:tuple, [{:not, {:var, true}}]}}})
+             )
+
+      assert gradual?(
+               recursive(true, %{true => {:or, dynamic(), {:tuple, [{:not, {:var, true}}]}}})
+             )
+
+      # Equations are not structs
+      assert equal?(recursive(:x, %{x: term(), __struct__: term()}), term())
+      assert gradual?(recursive(:x, %{x: dynamic(), __struct__: term()}))
+    end
+
     test "tells apart equations of the same group" do
       # x and y share their group key, so emptiness and printing must not
       # mistake one for the other: y = {x} is not empty because x is not.

@@ -163,9 +163,11 @@ defmodule Module.Types.Descr do
     # Dynamic types are lifted out of the equations, as for lists, so nodes
     # are always static. X is X- or dynamic(X+), where X- and X+ are the
     # least and greatest materializations of X. Negative positions swap them.
-    if Enum.any?(equations, fn {_, term} -> rec_gradual?(term) end) do
+    equations_list = :maps.to_list(equations)
+
+    if :lists.any(fn {_, term} -> rec_gradual?(term) end, equations_list) do
       env =
-        for {name, term} <- equations, bound <- [:lower, :upper], into: %{} do
+        for {name, term} <- equations_list, bound <- [:lower, :upper], into: %{} do
           {{bound, name}, rec_bound(term, bound, &{&2, &1})}
         end
 
@@ -187,19 +189,24 @@ defmodule Module.Types.Descr do
   defp rec_gradual?(term) when is_descr(term), do: gradual?(term)
   defp rec_gradual?({:var, _name}), do: false
 
-  # The elements of tuples and maps, and the arguments of functions
-  defp rec_gradual?(terms) when is_list(terms) do
-    Enum.any?(terms, fn
-      {name, {value, optional?}} when is_atom(name) and is_boolean(optional?) ->
-        rec_gradual?(value)
+  defp rec_gradual?({tag, terms}) when tag in [:tuple, :open_tuple],
+    do: :lists.any(&rec_gradual?/1, terms)
 
-      {domain, value} when is_list(domain) ->
-        rec_gradual?(value)
+  defp rec_gradual?({tag, pairs}) when tag in [:closed_map, :open_map] do
+    :lists.any(
+      fn
+        {name, {value, optional?}} when is_atom(name) and is_boolean(optional?) ->
+          rec_gradual?(value)
 
-      term ->
-        rec_gradual?(term)
-    end)
+        {domain, value} when is_list(domain) ->
+          rec_gradual?(value)
+      end,
+      pairs
+    )
   end
+
+  defp rec_gradual?({:fun, args, return}),
+    do: :lists.any(&rec_gradual?/1, args) or rec_gradual?(return)
 
   defp rec_gradual?({_tag, term}), do: rec_gradual?(term)
   defp rec_gradual?({_tag, left, right}), do: rec_gradual?(left) or rec_gradual?(right)
@@ -220,21 +227,28 @@ defmodule Module.Types.Descr do
   defp rec_bound({:diff, left, right}, bound, var),
     do: {:diff, rec_bound(left, bound, var), rec_bound(right, rec_flip(bound), var)}
 
-  defp rec_bound({:fun, args, return}, bound, var),
-    do: {:fun, rec_bound(args, rec_flip(bound), var), rec_bound(return, bound, var)}
+  defp rec_bound({:fun, args, return}, bound, var) do
+    args = :lists.map(&rec_bound(&1, rec_flip(bound), var), args)
+    {:fun, args, rec_bound(return, bound, var)}
+  end
 
-  # The elements of tuples and maps, and the arguments of functions
-  defp rec_bound(terms, bound, var) when is_list(terms) do
-    Enum.map(terms, fn
-      {name, {value, optional?}} when is_atom(name) and is_boolean(optional?) ->
-        {name, {rec_bound(value, bound, var), optional?}}
+  defp rec_bound({tag, terms}, bound, var) when tag in [:tuple, :open_tuple],
+    do: {tag, :lists.map(&rec_bound(&1, bound, var), terms)}
 
-      {domain, value} when is_list(domain) ->
-        {domain, rec_bound(value, bound, var)}
+  defp rec_bound({tag, pairs}, bound, var) when tag in [:closed_map, :open_map] do
+    pairs =
+      :lists.map(
+        fn
+          {name, {value, optional?}} when is_atom(name) and is_boolean(optional?) ->
+            {name, {rec_bound(value, bound, var), optional?}}
 
-      term ->
-        rec_bound(term, bound, var)
-    end)
+          {domain, value} when is_list(domain) ->
+            {domain, rec_bound(value, bound, var)}
+        end,
+        pairs
+      )
+
+    {tag, pairs}
   end
 
   defp rec_bound({tag, term}, bound, var), do: {tag, rec_bound(term, bound, var)}
