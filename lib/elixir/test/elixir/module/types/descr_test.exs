@@ -1225,6 +1225,12 @@ defmodule Module.Types.DescrTest do
         assert subtype?(static_descr, descr)
       end
     end
+
+    test "non-empty lists with empty elements are empty" do
+      assert non_empty_list(none(), term()) == none()
+      assert non_empty_list(none(), list(integer())) == none()
+      assert list(none(), term()) == empty_list()
+    end
   end
 
   describe "subtype" do

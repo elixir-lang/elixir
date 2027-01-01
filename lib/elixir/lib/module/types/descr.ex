@@ -2804,46 +2804,54 @@ defmodule Module.Types.Descr do
     end
   end
 
+  # The lists in `last_type` are folded into `list_type` below, which would hide
+  # an empty `list_type`, as in `non_empty_list(none(), term())`, so we check it
+  # first. Otherwise an empty `list_type` is stored, which makes the list empty.
   defp list_descr_static(list_type, last_type, empty?) do
-    list_part =
-      case last_type do
-        :term ->
-          @non_empty_list_top
+    if (last_type == :term or match?(%{list: _}, last_type)) and not is_rec_node(list_type) and
+         empty?(list_type) do
+      if empty?, do: @empty_list, else: @none
+    else
+      list_part =
+        case last_type do
+          :term ->
+            @non_empty_list_top
 
-        {_, _, _} ->
-          list_new(list_type, last_type)
+          {_, _, _} ->
+            list_new(list_type, last_type)
 
-        %{} ->
-          case :maps.take(:list, last_type) do
-            :error ->
-              list_new(list_type, last_type)
+          %{} ->
+            case :maps.take(:list, last_type) do
+              :error ->
+                list_new(list_type, last_type)
 
-            {bdd, last_type_no_list} ->
-              # `last_type` may itself represent one or more list types.
-              # Our goal is to fold those list types into `list_type` while retaining the
-              # possible type of the final element (which can be `[]` or any non-list value).
-              #
-              # The list types inside `last_type` are stored in a BDD that includes possible
-              # negations, so we must evaluate each node with its sign taken into account.
-              #
-              # A negation only matters when the negated list type is a supertype of the
-              # corresponding positive list type; in that case we subtract the negated
-              # variant from the positive one. This is done in list_bdd_to_pos_dnf/1.
-              {list_type, last_type} =
-                :lists.foldl(
-                  fn
-                    {list, last, _negs}, {acc_list, acc_last} ->
-                      {bare_union(list, acc_list), bare_union(last, acc_last)}
-                  end,
-                  {list_type, last_type_no_list},
-                  list_bdd_to_pos_dnf(bdd)
-                )
+              {bdd, last_type_no_list} ->
+                # `last_type` may itself represent one or more list types.
+                # Our goal is to fold those list types into `list_type` while retaining the
+                # possible type of the final element (which can be `[]` or any non-list value).
+                #
+                # The list types inside `last_type` are stored in a BDD that includes possible
+                # negations, so we must evaluate each node with its sign taken into account.
+                #
+                # A negation only matters when the negated list type is a supertype of the
+                # corresponding positive list type; in that case we subtract the negated
+                # variant from the positive one. This is done in list_bdd_to_pos_dnf/1.
+                {list_type, last_type} =
+                  :lists.foldl(
+                    fn
+                      {list, last, _negs}, {acc_list, acc_last} ->
+                        {bare_union(list, acc_list), bare_union(last, acc_last)}
+                    end,
+                    {list_type, last_type_no_list},
+                    list_bdd_to_pos_dnf(bdd)
+                  )
 
-              list_new(list_type, last_type)
-          end
-      end
+                list_new(list_type, last_type)
+            end
+        end
 
-    if empty?, do: %{list: list_part, bitmap: @bit_empty_list}, else: %{list: list_part}
+      if empty?, do: %{list: list_part, bitmap: @bit_empty_list}, else: %{list: list_part}
+    end
   end
 
   defp list_new(list_type, last_type), do: bdd_leaf_new(list_type, last_type)

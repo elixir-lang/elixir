@@ -157,6 +157,14 @@ defmodule Module.Types.RecursiveTest do
 
       assert equal?(dynamic(node), dynamic(unfold(node)))
     end
+
+    test "non-empty lists check the emptiness of recursive elements" do
+      # X = nil or non_empty_list(X, term())
+      node = recursive(:X, %{X: {:or, atom([nil]), {:non_empty_list, {:var, :X}, term()}}})
+
+      refute empty?(node)
+      refute empty?(non_empty_list(tuple([node]), term()))
+    end
   end
 
   describe "syntactic equations" do
