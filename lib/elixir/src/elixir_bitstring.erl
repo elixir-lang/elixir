@@ -251,7 +251,7 @@ expand_each_spec(Meta, [{Expr, MetaE, Args} = H | T], Map, S, OriginalS, E) when
         _ -> H
       end,
 
-      case 'Elixir.Macro':expand(HA, E#{line := ?line(Meta)}) of
+      case 'Elixir.Macro':expand(HA, E#{line := ?line(Meta), column := nil}) of
         HA ->
           function_error(Meta, E, ?MODULE, {undefined_bittype, H}),
           expand_each_spec(Meta, T, Map, S, OriginalS, E);

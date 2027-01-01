@@ -320,13 +320,13 @@ defmodule Kernel.ExpansionTest do
     end
 
     test "__ENV__" do
-      env = %{__ENV__ | line: 0}
+      env = %{__ENV__ | line: 0, column: nil}
       assert expand_env(quote(do: __ENV__), env) == {Macro.escape(env), env}
       assert %{lexical_tracker: nil, tracers: []} = __ENV__
     end
 
     test "__ENV__.accessor" do
-      env = %{__ENV__ | line: 0}
+      env = %{__ENV__ | line: 0, column: nil}
       assert expand_env(quote(do: __ENV__.file), env) == {__ENV__.file, env}
 
       assert expand_env(quote(do: __ENV__.unknown), env) ==
@@ -351,6 +351,37 @@ defmodule Kernel.ExpansionTest do
         ~r"invalid pattern in match, __STACKTRACE__ is not allowed in matches",
         fn -> expand(quote(do: __STACKTRACE__ = :ok)) end
       )
+    end
+  end
+
+  describe "Kernel macros returning case" do
+    defp expand_source(source) do
+      source
+      |> Code.string_to_quoted!(columns: true)
+      |> expand()
+    end
+
+    test "give their case the call's column" do
+      sources = [
+        {"if x do\n  y()\nelse\n  :none\nend", 1},
+        {"  unless x, do: :yes", 3},
+        {"x && :yes", 3},
+        {"x || :no", 3},
+        {"x and :yes", 3},
+        {"x or :no", 3},
+        {"  !x", 3},
+        {"  !!x", 3}
+      ]
+
+      for {source, column} <- sources do
+        assert {:case, meta, _} = expand_source(source)
+        assert meta[:column] == column, "expected column #{column} for: #{source}"
+      end
+    end
+
+    test "do not add a column to quoted calls" do
+      assert {:case, meta, _} = expand(quote(do: if(x, do: :yes, else: :no)))
+      refute Keyword.has_key?(meta, :column)
     end
   end
 
@@ -3290,7 +3321,7 @@ defmodule Kernel.ExpansionTest do
         :elixir_expand.expand(expr, :elixir_env.env_to_ex(env), env)
       end)
 
-    env = :elixir_env.to_caller({env.line, scope, env})
+    env = :elixir_env.to_caller({[line: env.line, column: env.column], scope, env})
     {clean_meta(expr, to_clean), env}
   end
 end

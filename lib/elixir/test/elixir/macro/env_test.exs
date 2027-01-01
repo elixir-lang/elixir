@@ -10,6 +10,9 @@ defmodule MacroEnvMacros do
 
   @deprecated "this is deprecated"
   defmacro my_deprecated_macro(arg), do: arg
+
+  defmacro caller_column(), do: __CALLER__.column
+  defmacro caller_location(), do: Macro.Env.location(__CALLER__)
 end
 
 defmodule Macro.EnvTest do
@@ -38,6 +41,21 @@ defmodule Macro.EnvTest do
   test "prune_compile_info" do
     assert %Macro.Env{lexical_tracker: nil, tracers: []} =
              Macro.Env.prune_compile_info(%{__ENV__ | lexical_tracker: self(), tracers: [Foo]})
+  end
+
+  test "column" do
+    assert caller_column() == 12
+    assert __ENV__.column == 12
+    assert Code.eval_quoted(quote(do: __ENV__.column)) == {nil, []}
+
+    line = __ENV__.line + 1
+    assert caller_location() == [file: __ENV__.file, line: line, column: 12]
+  end
+
+  test "location" do
+    env = %{__ENV__ | file: "foo", line: 12, column: nil}
+    assert Macro.Env.location(env) == [file: "foo", line: 12]
+    assert Macro.Env.location(%{env | column: 3}) == [file: "foo", line: 12, column: 3]
   end
 
   test "stacktrace" do

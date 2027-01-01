@@ -369,10 +369,11 @@ defmodule IO do
           :ok
   def warn(message, stacktrace_info)
 
-  def warn(message, %Macro.Env{line: line, file: file} = env) do
+  def warn(message, %Macro.Env{line: line, column: column, file: file} = env) do
     message = to_chardata(message)
+    position = if column, do: {line, column}, else: line
 
-    :elixir_errors.emit_diagnostic(:warning, line, file, message, Macro.Env.stacktrace(env),
+    :elixir_errors.emit_diagnostic(:warning, position, file, message, Macro.Env.stacktrace(env),
       read_snippet: true
     )
   end

@@ -494,7 +494,7 @@ expand_rescue({in, Meta, [Left, Right]}, S, E) ->
 
 %% rescue expr() => rescue expanded_expr()
 expand_rescue({_, Meta, _} = Arg, S, E) ->
-  case 'Elixir.Macro':expand_once(Arg, E#{line := ?line(Meta)}) of
+  case 'Elixir.Macro':expand_once(Arg, E#{line := ?line(Meta), column := nil}) of
     Arg -> false;
     NewArg -> expand_rescue(NewArg, S, E)
   end;

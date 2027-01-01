@@ -30,6 +30,10 @@ defmodule Macro.Env do
 
   The `Macro.Env` struct contains the following fields:
 
+    * `column` - the current column as an integer, or `nil` when unknown.
+      It is set in `__ENV__/0` and in `__CALLER__/0` when the source has
+      column information. When updating the `line` field, you must also
+      update the `column` field, setting it to `nil` if unknown
     * `context` - the context of the environment; it can be `nil`
       (default context), `:guard` (inside a guard) or `:match` (inside a match)
     * `context_modules` - a list of modules defined in the current context
@@ -54,6 +58,7 @@ defmodule Macro.Env do
 
   """
 
+  @type column :: pos_integer | nil
   @type context :: :match | :guard | nil
   @type context_modules :: [module]
   @type file :: binary
@@ -109,6 +114,7 @@ defmodule Macro.Env do
   @type t :: %{
           __struct__: __MODULE__,
           aliases: aliases,
+          column: column,
           context: context,
           context_modules: context_modules,
           file: file,
@@ -126,6 +132,7 @@ defmodule Macro.Env do
 
   fields = [
     aliases: [],
+    column: nil,
     context: nil,
     context_modules: [],
     file: "nofile",
@@ -202,12 +209,18 @@ defmodule Macro.Env do
   @doc """
   Returns a keyword list containing the file and line
   information as keys.
+
+  The column is also included when it is known.
   """
-  @spec location(t) :: [file: file, line: line]
+  @spec location(t) :: [file: file, line: line, column: pos_integer]
   def location(env)
 
-  def location(%{__struct__: Macro.Env, file: file, line: line}) do
+  def location(%{__struct__: Macro.Env, file: file, line: line, column: nil}) do
     [file: file, line: line]
+  end
+
+  def location(%{__struct__: Macro.Env, file: file, line: line, column: column}) do
+    [file: file, line: line, column: column]
   end
 
   @doc false
@@ -658,7 +671,10 @@ defmodule Macro.Env do
         :elixir_dispatch.check_deprecated(:macro, meta, receiver, name, arity, env)
       end
 
-      quoted = expander.(:elixir_dispatch.stop_generated(args), env)
+      # The caller keeps the line of the given environment, which is not
+      # necessarily the line of the call, so its column cannot be used
+      caller = %{env | column: nil}
+      quoted = expander.(:elixir_dispatch.stop_generated(args), caller)
       next = :elixir_module.next_counter(env.module)
 
       {quoted, _vars} =

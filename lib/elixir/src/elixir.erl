@@ -199,7 +199,7 @@ start_cli() ->
 
 %% EVAL HOOKS
 
-env_for_eval(#{'__struct__' := 'Elixir.Macro.Env', lexical_tracker := Pid} = Env) when map_size(Env) == 15 ->
+env_for_eval(#{'__struct__' := 'Elixir.Macro.Env', lexical_tracker := Pid} = Env) when map_size(Env) == 16 ->
   NewEnv = Env#{
     context := nil,
     macro_aliases := [],
@@ -421,7 +421,7 @@ eval_external_handler(Ann, FunOrModFun, Args) ->
       Bottom =
         case erlang:get(?elixir_eval_env) of
           #{'__struct__' := 'Elixir.Macro.Env'} = E ->
-            'Elixir.Macro.Env':stacktrace(E#{line := erl_anno:line(Ann)});
+            'Elixir.Macro.Env':stacktrace(E#{line := erl_anno:line(Ann), column := nil});
           _ ->
             []
         end,

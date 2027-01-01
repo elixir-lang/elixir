@@ -744,6 +744,7 @@ Protocol.derive(
     :module,
     :file,
     :line,
+    :column,
     :function,
     :context,
     :aliases,

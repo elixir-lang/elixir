@@ -178,12 +178,21 @@ defmodule IOTest do
     end
 
     test "with env" do
-      output = capture_io(:stderr, fn -> IO.warn("hello", __ENV__) end)
+      env = __ENV__
+      output = capture_io(:stderr, fn -> IO.warn("hello", env) end)
 
       assert output =~ "hello"
 
       assert output =~
-               ~r"(lib/elixir/)?test/elixir/io_test.exs:#{__ENV__.line - 5}: IOTest.\"test warn with env\"/1"
+               ~r"(lib/elixir/)?test/elixir/io_test.exs:#{env.line}: IOTest.\"test warn with env\"/1"
+
+      {:ok, [diagnostic]} = Code.with_diagnostics(fn -> IO.warn("hello", env) end)
+      assert diagnostic.position == {env.line, env.column}
+
+      {:ok, [diagnostic]} =
+        Code.with_diagnostics(fn -> IO.warn("hello", %{env | column: nil}) end)
+
+      assert diagnostic.position == env.line
     end
 
     test "with options" do

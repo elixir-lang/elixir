@@ -304,12 +304,12 @@ defmodule IEx.Evaluator do
       Process.put(:iex_imported_paths, MapSet.new([path]))
 
       # Evaluate the contents in the same environment server_loop will run in
-      env = %{state.env | file: path, line: 1}
+      env = %{state.env | file: path, line: 1, column: nil}
 
       {{_result, binding, env}, _diagnostics} =
         with_diagnostics(fn -> eval_expr_by_expr(quoted, state.binding, env) end)
 
-      %{state | binding: binding, env: %{env | file: "iex", line: 1}}
+      %{state | binding: binding, env: %{env | file: "iex", line: 1, column: nil}}
     catch
       kind, error ->
         io_result("Error while evaluating: #{path}")
