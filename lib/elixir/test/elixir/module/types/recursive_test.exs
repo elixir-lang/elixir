@@ -1120,6 +1120,7 @@ defmodule Module.Types.RecursiveTest do
       node = recursive(:x, %{x: dynamic(integer())})
 
       assert to_quoted_string(tuple([node])) == "dynamic({integer()})"
+      assert gradual?(recursive(:x, %{x: {:closed_map, [a: {dynamic(), false}]}}))
     end
 
     test "numbers nested definitions by depth" do

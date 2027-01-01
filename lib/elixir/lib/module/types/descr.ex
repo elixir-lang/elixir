@@ -163,14 +163,7 @@ defmodule Module.Types.Descr do
     # Dynamic types are lifted out of the equations, as for lists, so nodes
     # are always static. X is X- or dynamic(X+), where X- and X+ are the
     # least and greatest materializations of X. Negative positions swap them.
-    static? =
-      Enum.all?(equations, fn {_, term} ->
-        rec_bound(term, :upper, fn name, _bound -> name end) == term
-      end)
-
-    if static? do
-      {:erlang.phash2(equations), {:var, name}, equations}
-    else
+    if Enum.any?(equations, fn {_, term} -> rec_gradual?(term) end) do
       env =
         for {name, term} <- equations, bound <- [:lower, :upper], into: %{} do
           {{bound, name}, rec_bound(term, bound, &{&2, &1})}
@@ -184,8 +177,32 @@ defmodule Module.Types.Descr do
       if empty?(lower),
         do: dynamic(upper),
         else: Map.put(unfold(lower), :dynamic, unfold(upper))
+    else
+      {:erlang.phash2(equations), {:var, name}, equations}
     end
   end
+
+  # Nodes are static, as recursive/2 lifts their dynamic types.
+  defp rec_gradual?(term) when is_rec_node(term), do: false
+  defp rec_gradual?(term) when is_descr(term), do: gradual?(term)
+  defp rec_gradual?({:var, _name}), do: false
+
+  # The elements of tuples and maps, and the arguments of functions
+  defp rec_gradual?(terms) when is_list(terms) do
+    Enum.any?(terms, fn
+      {name, {value, optional?}} when is_atom(name) and is_boolean(optional?) ->
+        rec_gradual?(value)
+
+      {domain, value} when is_list(domain) ->
+        rec_gradual?(value)
+
+      term ->
+        rec_gradual?(term)
+    end)
+  end
+
+  defp rec_gradual?({_tag, term}), do: rec_gradual?(term)
+  defp rec_gradual?({_tag, left, right}), do: rec_gradual?(left) or rec_gradual?(right)
 
   # Replaces the gradual types of a term by one of their bounds. `var` renames
   # the variables, given their name and the bound at their position.
