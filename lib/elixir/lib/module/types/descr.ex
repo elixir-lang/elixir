@@ -941,22 +941,22 @@ defmodule Module.Types.Descr do
   def to_quoted(descr, opts \\ []) do
     recur =
       if contains_recur?(descr),
-        do: recursive_to_quoted(%{}),
-        else: &non_recursive_to_quoted/2
+        do: rec_to_quoted(%{}),
+        else: &non_rec_to_quoted/2
 
     recur.(descr, opts)
   end
 
-  defp non_recursive_to_quoted(descr, opts) do
+  defp non_rec_to_quoted(descr, opts) do
     if term_type?(descr) do
       {:term, [], []}
     else
-      non_term_type_to_quoted(descr, &non_recursive_to_quoted/2, opts)
+      non_term_type_to_quoted(descr, &non_rec_to_quoted/2, opts)
     end
   end
 
   # Print one unfolding under a binder; references to an enclosing node use its name.
-  defp recursive_to_quoted(bound) do
+  defp rec_to_quoted(bound) do
     fn
       {_, _, _} = node, opts ->
         case bound do
@@ -965,7 +965,7 @@ defmodule Module.Types.Descr do
 
           %{} ->
             name = :"t#{map_size(bound) + 1}"
-            recur = recursive_to_quoted(Map.put(bound, node, name))
+            recur = rec_to_quoted(Map.put(bound, node, name))
             {:recur, [], [{name, [], nil}, recur.(expand_node(node), opts)]}
         end
 
@@ -973,7 +973,7 @@ defmodule Module.Types.Descr do
         {:term, [], []}
 
       descr, opts ->
-        recursive_descr_to_quoted(descr, recursive_to_quoted(bound), opts)
+        rec_descr_to_quoted(descr, rec_to_quoted(bound), opts)
     end
   end
 
@@ -1000,26 +1000,26 @@ defmodule Module.Types.Descr do
 
   # Print stored fields directly; combining recursive field types can loop.
   # Keep both parts of types such as integer() or dynamic(term()).
-  defp recursive_descr_to_quoted(descr, recur, opts) do
+  defp rec_descr_to_quoted(descr, recur, opts) do
     {dynamic, static} = Map.pop(descr, :dynamic, @none)
     dynamic = if dynamic == @none, do: [], else: [{:dynamic, [], [recur.(dynamic, opts)]}]
 
     static =
       Enum.flat_map(Map.to_list(static), fn {key, value} ->
-        recursive_component_to_quoted(key, value, recur, opts)
+        rec_component_to_quoted(key, value, recur, opts)
       end)
 
     quoted_union(dynamic ++ Enum.sort(static))
   end
 
-  defp recursive_component_to_quoted(:fun, {tag, bdds}, recur, opts) do
+  defp rec_component_to_quoted(:fun, {tag, bdds}, recur, opts) do
     parts =
       Enum.flat_map(Map.to_list(bdds), fn {arity, bdd} ->
         arity = {:__block__, [token: Integer.to_string(arity)], [arity]}
 
-        boolean_to_quoted(bdd, {:fun, [], [arity]}, fn literal ->
-          recursive_literal_to_quoted(:fun, literal, recur, opts)
-        end)
+        bdd
+        |> bdd_to_dnf()
+        |> dnf_to_quoted({:fun, [], [arity]}, &rec_literal_to_quoted(:fun, &1, recur, opts))
       end)
 
     case {tag, parts} do
@@ -1029,7 +1029,7 @@ defmodule Module.Types.Descr do
     end
   end
 
-  defp recursive_component_to_quoted(key, bdd, recur, opts) when key in [:tuple, :map, :list] do
+  defp rec_component_to_quoted(key, bdd, recur, opts) when key in [:tuple, :map, :list] do
     all_values =
       case key do
         :tuple -> tuple_fields_to_quoted(:open, [], recur, opts)
@@ -1040,20 +1040,20 @@ defmodule Module.Types.Descr do
     bdd
     |> bdd_to_dnf()
     |> Enum.flat_map(fn {pos, negs} ->
-      if Enum.any?(pos, &recursive_empty_literal?(key, &1)),
+      if Enum.any?(pos, &rec_empty_literal?(key, &1)),
         do: [],
-        else: [{pos, Enum.reject(negs, &recursive_empty_literal?(key, &1))}]
+        else: [{pos, Enum.reject(negs, &rec_empty_literal?(key, &1))}]
     end)
-    |> dnf_to_quoted(all_values, &recursive_literal_to_quoted(key, &1, recur, opts))
+    |> dnf_to_quoted(all_values, &rec_literal_to_quoted(key, &1, recur, opts))
   end
 
-  defp recursive_component_to_quoted(key, value, recur, opts),
+  defp rec_component_to_quoted(key, value, recur, opts),
     do: to_quoted(key, value, recur, opts)
 
-  defp recursive_literal_to_quoted(:tuple, bdd_leaf(tag, elements), recur, opts),
+  defp rec_literal_to_quoted(:tuple, bdd_leaf(tag, elements), recur, opts),
     do: tuple_fields_to_quoted(tag, elements, recur, opts)
 
-  defp recursive_literal_to_quoted(:map, bdd_leaf(tag, fields), recur, opts) do
+  defp rec_literal_to_quoted(:map, bdd_leaf(tag, fields), recur, opts) do
     keyword? = Inspect.List.keyword?(fields)
 
     regular =
@@ -1082,25 +1082,22 @@ defmodule Module.Types.Descr do
     {:%{}, [], fields}
   end
 
-  defp recursive_literal_to_quoted(:list, bdd_leaf(list_type, last_type), recur, opts),
+  defp rec_literal_to_quoted(:list, bdd_leaf(list_type, last_type), recur, opts),
     do: {:non_empty_list, [], list_args_to_quoted(list_type, last_type, recur, opts)}
 
-  defp recursive_literal_to_quoted(:fun, bdd_leaf(args, return), recur, opts),
+  defp rec_literal_to_quoted(:fun, bdd_leaf(args, return), recur, opts),
     do: {:__block__, [], [[{:->, [], [Enum.map(args, &recur.(&1, opts)), recur.(return, opts)]}]]}
 
   # Literals with a none() element or required field are empty, such as the
   # lower bound of {:leaf, dynamic()} in recursive types. We check them
   # syntactically, as checking the emptiness of recursive types may loop.
-  defp recursive_empty_literal?(:tuple, bdd_leaf(_tag, elements)),
+  defp rec_empty_literal?(:tuple, bdd_leaf(_tag, elements)),
     do: Enum.any?(elements, &(&1 == @none))
 
-  defp recursive_empty_literal?(:map, bdd_leaf(_tag, fields)),
+  defp rec_empty_literal?(:map, bdd_leaf(_tag, fields)),
     do: Enum.any?(fields, fn {_key, {type, optional?}} -> type == @none and not optional? end)
 
-  defp recursive_empty_literal?(_key, _literal), do: false
-
-  defp boolean_to_quoted(bdd, all_values, literal_to_quoted),
-    do: dnf_to_quoted(bdd_to_dnf(bdd), all_values, literal_to_quoted)
+  defp rec_empty_literal?(_key, _literal), do: false
 
   defp dnf_to_quoted(dnf, all_values, literal_to_quoted) do
     Enum.map(dnf, fn {pos, negs} ->
