@@ -153,8 +153,15 @@ defmodule Module.Types.Descr do
   Constructor arguments that are not types become nodes, which are only
   evaluated when unfolded. Variables outside of any constructor are replaced
   by their definition, so they must not reach themselves without going
-  through a constructor, as in `x = x or integer()`. Equations are not
-  validated.
+  through a constructor, as in `x = x or integer()`.
+
+  List tails do not count as constructors, as the lists in a tail are folded
+  into its elements, so a tail must not reach a variable without going through
+  a tuple, map, or function. For example, the tail of
+  `{:non_empty_list, integer(), {:var, :x}}` is not supported, while the
+  tail of `{:non_empty_list, integer(), {:tuple, [{:var, :x}]}}` is.
+
+  Equations are not validated.
 
       recursive(:x, %{x: {:or, {:list, {:or, {:var, :x}, integer()}}, atom([nil])}})
 
@@ -2921,14 +2928,14 @@ defmodule Module.Types.Descr do
 
   defp list_descr_static(list_type, last_type, empty?) do
     list_part =
-      case last_type do
+      case list_expand_tail(last_type) do
         :term ->
           @non_empty_list_top
 
         {_, _, _} ->
           list_new(list_type, last_type)
 
-        %{} ->
+        %{} = last_type ->
           case :maps.take(:list, last_type) do
             :error ->
               list_new(list_type, last_type)
@@ -2960,6 +2967,18 @@ defmodule Module.Types.Descr do
 
     if empty?, do: %{list: list_part, bitmap: @bit_empty_list}, else: %{list: list_part}
   end
+
+  # Node tails with lists are unfolded, so their lists are folded as well.
+  # Variables are not list tails, so unfolding terminates.
+  defp list_expand_tail({_, _, _} = node) do
+    case unfold(node) do
+      %{list: _} = unfolded -> unfolded
+      :term -> :term
+      _ -> node
+    end
+  end
+
+  defp list_expand_tail(last_type), do: last_type
 
   defp list_new(list_type, last_type), do: bdd_leaf_new(list_type, last_type)
 

@@ -119,6 +119,14 @@ defmodule Module.Types.RecursiveTest do
       assert dynamic(int) == dynamic(integer())
     end
 
+    test "folds the lists of node tails" do
+      y = recursive(:y, %{y: {:not, {:tuple, [integer()]}}})
+      assert equal?(non_empty_list(term(), y), non_empty_list(term(), unfold(y)))
+
+      t = recursive(:t, %{t: {:list, atom()}})
+      assert equal?(non_empty_list(integer(), t), non_empty_list(opt_union(atom(), integer())))
+    end
+
     test "constructors accept recursive nodes" do
       # X = nil or {integer(), X}
       node =
@@ -456,17 +464,19 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "subtyping" do
-      ## recursion on list tail
-      # X = non_empty_list(integer(), X) | []
+      ## recursion through a list tail
+      # X = non_empty_list(integer(), {X}) | []
       tx =
-        recursive(:X, %{X: {:or, empty_list(), {:non_empty_list, integer(), {:var, :X}}}})
+        recursive(:X, %{
+          X: {:or, empty_list(), {:non_empty_list, integer(), {:tuple, [{:var, :X}]}}}
+        })
         |> unfold()
 
       # [] <: X
       assert subtype?(empty_list(), tx)
 
-      # non_empty_list(integer()) <: X (terminates with [])
-      assert subtype?(non_empty_list(integer()), tx)
+      # non_empty_list(integer(), {[]}) <: X
+      assert subtype?(non_empty_list(integer(), tuple([empty_list()])), tx)
 
       ## binary trees
       int_bin_tree = binary_tree(integer())
@@ -487,16 +497,15 @@ defmodule Module.Types.RecursiveTest do
       # wrong tag type: {float, nil, nil} not a subtype
       refute subtype?(tuple([float(), atom([nil]), atom([nil])]), int_bin_tree)
 
-      # X = non_empty_list(integer(), X) | non_empty_list(integer()) | []
-      # Y = list(integer())
+      # X = non_empty_list(integer(), {X}) | non_empty_list(integer()) | []
       gen = %{
         X:
           {:or, opt_union(non_empty_list(integer(), empty_list()), empty_list()),
-           {:non_empty_list, integer(), {:var, :X}}}
+           {:non_empty_list, integer(), {:tuple, [{:var, :X}]}}}
       }
 
       tx = recursive(:X, gen) |> unfold()
-      assert equal?(tx, list(integer()))
+      assert subtype?(list(integer()), tx)
 
       # X = %{outer: %{inner: X}} | nil
       # Y = %{outer: %{inner: Y}} | %{outer: %{inner: integer}} | nil
@@ -628,15 +637,15 @@ defmodule Module.Types.RecursiveTest do
             {:or,
              binary()
              |> bare_union(empty_list()),
-             {:non_empty_list, integer() |> bare_union(binary()), {:var, :Char}}}
+             {:non_empty_list, integer() |> bare_union(binary()), {:tuple, [{:var, :Char}]}}}
         })
 
       chardata = unfold(chardata_node)
 
       assert subtype?(binary(), chardata)
       assert subtype?(empty_list(), chardata)
-      assert subtype?(non_empty_list(integer(), empty_list()), chardata)
-      assert subtype?(non_empty_list(binary(), binary()), chardata)
+      assert subtype?(non_empty_list(integer(), tuple([empty_list()])), chardata)
+      assert subtype?(non_empty_list(binary(), tuple([binary()])), chardata)
       refute subtype?(pid(), chardata)
 
       ## The chardata/0 constructor is the real unicode:chardata()
@@ -890,12 +899,12 @@ defmodule Module.Types.RecursiveTest do
     end
 
     test "lists" do
-      # X = non_empty_list(integer(), X) | non_empty_list(integer(), [])
+      # X = non_empty_list(integer(), {X}) | non_empty_list(integer(), [])
       nx =
         recursive(:X, %{
           X:
             {:or, non_empty_list(integer(), empty_list()),
-             {:non_empty_list, integer(), {:var, :X}}}
+             {:non_empty_list, integer(), {:tuple, [{:var, :X}]}}}
         })
 
       assert {:ok, type} = list_hd(unfold(nx))
@@ -998,7 +1007,7 @@ defmodule Module.Types.RecursiveTest do
 
     test "terminates on an intersection of recursive list tails" do
       equations = %{
-        x: {:or, empty_list(), {:non_empty_list, integer(), {:var, :x}}}
+        x: {:or, empty_list(), {:non_empty_list, integer(), {:tuple, [{:var, :x}]}}}
       }
 
       left = recursive(:x, equations)
@@ -1007,8 +1016,14 @@ defmodule Module.Types.RecursiveTest do
 
       assert to_quoted_string(type) ==
                """
-               non_empty_list(integer(), recur(t1, empty_list() or non_empty_list(integer(), t1))) and
-                 non_empty_list(integer(), recur(t1, empty_list() or non_empty_list(integer(), t1)))\
+               non_empty_list(
+                 integer(),
+                 empty_list() or {recur(t1, empty_list() or non_empty_list(integer(), recur(t2, {t1})))}
+               ) and
+                 non_empty_list(
+                   integer(),
+                   empty_list() or {recur(t1, empty_list() or non_empty_list(integer(), recur(t2, {t1})))}
+                 )\
                """
     end
 
@@ -1051,16 +1066,28 @@ defmodule Module.Types.RecursiveTest do
                """
     end
 
-    test "keeps the list element type after intersection" do
+    test "folds the lists of the tail into the elements after intersection" do
       equations = %{
-        x: {:or, atom([nil]), {:non_empty_list, atom(), {:var, :x}}}
+        x: {:or, atom([nil]), {:non_empty_list, atom(), {:tuple, [{:var, :x}]}}}
       }
 
       left = recursive(:x, equations)
       right = distinct_x(equations)
       type = opt_intersection(non_empty_list(integer(), left), non_empty_list(integer(), right))
 
-      assert to_quoted_string(type) == "non_empty_list(integer(), nil)"
+      assert to_quoted_string(type) ==
+               """
+               non_empty_list(
+                 atom() or integer(),
+                 nil or
+                   {nil or
+                      non_empty_list(
+                        atom(),
+                        {recur(t1, nil or non_empty_list(atom(), recur(t2, {t1})))} and
+                          {recur(t1, nil or non_empty_list(atom(), recur(t2, {t1})))}
+                      )}
+               )\
+               """
     end
 
     test "prints an intersection of recursive function results" do
@@ -1215,15 +1242,19 @@ defmodule Module.Types.RecursiveTest do
       |> unfold()
     end
 
-    # L = non_empty_list(integer(), L) | []
+    # L = non_empty_list(integer(), {L}) | []
     defp tail_list() do
-      recursive(:L, %{L: {:or, empty_list(), {:non_empty_list, integer(), {:var, :L}}}})
+      recursive(:L, %{
+        L: {:or, empty_list(), {:non_empty_list, integer(), {:tuple, [{:var, :L}]}}}
+      })
       |> unfold()
     end
 
-    # L = non_empty_list(integer(), L) | atom(terminators) — an improper list
+    # L = non_empty_list(integer(), {L}) | atom(terminators) — an improper list
     defp improper_list(terminators) do
-      recursive(:L, %{L: {:or, atom(terminators), {:non_empty_list, integer(), {:var, :L}}}})
+      recursive(:L, %{
+        L: {:or, atom(terminators), {:non_empty_list, integer(), {:tuple, [{:var, :L}]}}}
+      })
       |> unfold()
     end
 
