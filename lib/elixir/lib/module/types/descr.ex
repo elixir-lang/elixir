@@ -2907,22 +2907,12 @@ defmodule Module.Types.Descr do
     {dynamic_last_type, static_last_type, dynamic_last?} = split_dynamic(last_type)
     dynamic? = dynamic_list? or dynamic_last?
     dynamic_descr = list_descr_static(dynamic_list_type, dynamic_last_type, empty?)
-    # Just a syntactic check, to avoid a recursive empty? call
-    static_empty? = static_list_type == @none or static_last_type == @none
 
-    cond do
-      not dynamic? ->
-        dynamic_descr
-
-      static_empty? and empty? ->
-        %{bitmap: @bit_empty_list, dynamic: dynamic_descr}
-
-      static_empty? ->
-        %{dynamic: dynamic_descr}
-
-      true ->
-        list_descr_static(static_list_type, static_last_type, empty?)
-        |> Map.put(:dynamic, dynamic_descr)
+    if dynamic? do
+      list_descr_static(static_list_type, static_last_type, empty?)
+      |> Map.put(:dynamic, dynamic_descr)
+    else
+      dynamic_descr
     end
   end
 
@@ -2933,12 +2923,12 @@ defmodule Module.Types.Descr do
           @non_empty_list_top
 
         {_, _, _} ->
-          list_new(list_type, last_type)
+          list_unfolded_new(list_type, last_type)
 
         %{} = last_type ->
           case :maps.take(:list, last_type) do
             :error ->
-              list_new(list_type, last_type)
+              list_unfolded_new(list_type, last_type)
 
             {bdd, last_type_no_list} ->
               # `last_type` may itself represent one or more list types.
@@ -2965,8 +2955,20 @@ defmodule Module.Types.Descr do
           end
       end
 
-    if empty?, do: %{list: list_part, bitmap: @bit_empty_list}, else: %{list: list_part}
+    case list_part do
+      :bdd_bot when empty? -> @empty_list
+      :bdd_bot -> @none
+      _ when empty? -> %{list: list_part, bitmap: @bit_empty_list}
+      _ -> %{list: list_part}
+    end
   end
+
+  # Without lists in the last type, nothing is folded into the list type,
+  # so an empty list type or last type gives an empty list.
+  defp list_unfolded_new(list_type, last_type) when list_type == @none or last_type == @none,
+    do: :bdd_bot
+
+  defp list_unfolded_new(list_type, last_type), do: list_new(list_type, last_type)
 
   # Node tails with lists are unfolded, so their lists are folded as well.
   # Variables are not list tails, so unfolding terminates.

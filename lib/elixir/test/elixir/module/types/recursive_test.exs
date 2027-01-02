@@ -127,6 +127,15 @@ defmodule Module.Types.RecursiveTest do
       assert equal?(non_empty_list(integer(), t), non_empty_list(opt_union(atom(), integer())))
     end
 
+    test "non-empty lists with a term() tail agree with their evaluation" do
+      env = %{x: {:non_empty_list, {:var, :y}, :term}, y: {:or, dynamic(float()), dynamic()}}
+      r = recursive(:x, env)
+      e = non_empty_list(recursive(:y, env), term())
+
+      assert equal?(lower_bound(r), lower_bound(e))
+      assert equal?(upper_bound(r), upper_bound(e))
+    end
+
     test "constructors accept recursive nodes" do
       # X = nil or {integer(), X}
       node =
