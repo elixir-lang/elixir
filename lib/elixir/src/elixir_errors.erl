@@ -515,7 +515,13 @@ file_format(Line, File) ->
 meta_location(Meta, File) ->
   case elixir_utils:meta_keep(Meta) of
     {F, L} -> {F, [{line, L}]};
-    nil    -> {File, maybe_add_col([{line, ?line(Meta)}], Meta)}
+    nil    -> {meta_file(Meta, File), maybe_add_col([{line, ?line(Meta)}], Meta)}
+  end.
+
+meta_file(Meta, File) ->
+  case lists:keyfind(file, 1, Meta) of
+    {file, MetaFile} when is_binary(MetaFile) -> filename:absname(MetaFile);
+    _ -> File
   end.
 
 maybe_add_col(Position, Meta) ->

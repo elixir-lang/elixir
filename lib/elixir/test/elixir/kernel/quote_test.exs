@@ -28,6 +28,140 @@ defmodule Kernel.QuoteTest do
              {:bar, [keep: {__ENV__.file, line}], [1, 2, 3]}
   end
 
+  test "keep file of code from other files in definitions" do
+    Code.compile_string(
+      """
+      defmodule Kernel.QuoteTest.KeepFile do
+        defmacro defkeep(name, do: body) do
+          quote location: :keep do
+            def unquote(name)() do
+              :erlang.put(:key, :value)
+              unquote(body)
+            end
+          end
+        end
+
+        defmacro self_at_caller_line do
+          quote line: __CALLER__.line, do: :erlang.self()
+        end
+      end
+      """,
+      "keep_file.ex"
+    )
+
+    [{user, _}] =
+      Code.compile_string(
+        """
+        defmodule Kernel.QuoteTest.KeepFileUser do
+          require Kernel.QuoteTest.KeepFile
+
+          Kernel.QuoteTest.KeepFile.defkeep :run do
+            if :erlang.get(:key),
+              do: :erlang.node()
+          end
+
+          Kernel.QuoteTest.KeepFile.defkeep :ast do
+            quote do: ^x
+          end
+
+          Kernel.QuoteTest.KeepFile.defkeep :self do
+            Kernel.QuoteTest.KeepFile.self_at_caller_line()
+          end
+
+          @definition Module.get_definition(__MODULE__, {:run, 0})
+          def definition, do: @definition
+
+          @self_definition Module.get_definition(__MODULE__, {:self, 0})
+          def self_definition, do: @self_definition
+        end
+        """,
+        "keep_file_user.ex"
+      )
+
+    {:v1, :def, _, [{meta, [], [], {:__block__, _, [put, written]}}]} = user.definition()
+
+    assert meta[:file] == {"keep_file.ex", 4}
+    assert {{:., _, [:erlang, :put]}, [line: 5], _} = put
+
+    assert {:case, case_meta, [_, [do: [_, {:->, clause_meta, [_, node]}]]]} = written
+    assert case_meta[:file] == "keep_file_user.ex" and case_meta[:line] == 5
+    assert clause_meta[:file] == "keep_file_user.ex" and clause_meta[:line] == 5
+    assert {{:., _, [:erlang, :node]}, node_meta, []} = node
+    assert node_meta[:file] == "keep_file_user.ex" and node_meta[:line] == 6
+
+    assert {:^, [], [{:x, [], _}]} = user.ast()
+
+    {:v1, :def, _, [{_, [], [], {:__block__, _, [_, self]}}]} = user.self_definition()
+    assert {{:., _, [:erlang, :self]}, self_meta, []} = self
+    assert self_meta[:file] == "keep_file_user.ex" and self_meta[:line] == 14
+  after
+    :code.purge(Kernel.QuoteTest.KeepFile)
+    :code.delete(Kernel.QuoteTest.KeepFile)
+    :code.purge(Kernel.QuoteTest.KeepFileUser)
+    :code.delete(Kernel.QuoteTest.KeepFileUser)
+  end
+
+  test "keep file of code from other files in diagnostics and Erlang annotations" do
+    Code.compile_string(
+      """
+      defmodule Kernel.QuoteTest.KeepFileDiagnostics do
+        defmacro defkeep(name, do: body) do
+          quote location: :keep do
+            def unquote(name)() do
+              :erlang.put(:key, :value)
+              unquote(body)
+            end
+          end
+        end
+      end
+      """,
+      "keep_file_diagnostics.ex"
+    )
+
+    {[{_, binary}], diagnostics} =
+      Code.with_diagnostics(fn ->
+        Code.compile_string(
+          """
+          defmodule Kernel.QuoteTest.KeepFileDiagnosticsUser do
+            require Kernel.QuoteTest.KeepFileDiagnostics
+
+            Kernel.QuoteTest.KeepFileDiagnostics.defkeep :run do
+              unused = :erlang.get(:key)
+              Atom.to_string({:ok, :erlang.get(:key)})
+            end
+          end
+          """,
+          "keep_file_diagnostics_user.ex"
+        )
+      end)
+
+    user_file = Path.absname("keep_file_diagnostics_user.ex")
+
+    assert [
+             %{file: ^user_file, position: {5, 5}, message: unused_message},
+             %{file: ^user_file, position: {6, 10}, message: type_message}
+           ] = Enum.sort_by(diagnostics, & &1.position)
+
+    assert unused_message =~ ~s(variable "unused" is unused)
+    assert type_message =~ "incompatible types given to Atom.to_string/1"
+
+    {:ok, {_, [abstract_code: {:raw_abstract_v1, forms}]}} =
+      :beam_lib.chunks(binary, [:abstract_code])
+
+    [[{:clause, _, [], [], [put, {:block, _, [_, to_string]}]}]] =
+      for {:function, _, :run, 0, clauses} <- forms, do: clauses
+
+    assert :erl_anno.file(elem(put, 1)) == :undefined
+    assert :erl_anno.line(elem(put, 1)) == 5
+    assert :erl_anno.file(elem(to_string, 1)) == ~c"keep_file_diagnostics_user.ex"
+    assert :erl_anno.line(elem(to_string, 1)) == 6
+  after
+    :code.purge(Kernel.QuoteTest.KeepFileDiagnostics)
+    :code.delete(Kernel.QuoteTest.KeepFileDiagnostics)
+    :code.purge(Kernel.QuoteTest.KeepFileDiagnosticsUser)
+    :code.delete(Kernel.QuoteTest.KeepFileDiagnosticsUser)
+  end
+
   test "fixed line" do
     assert quote(line: 3, do: bar(1, 2, 3)) == {:bar, [line: 3], [1, 2, 3]}
     assert quote(line: false, do: bar(1, 2, 3)) == {:bar, [], [1, 2, 3]}

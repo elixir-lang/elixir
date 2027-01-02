@@ -163,11 +163,12 @@ store_definition(Kind, HasNoUnquote, Call, Body, #{line := Line} = E) ->
   %% always point to the one at @file or the quoted one.
   {Location, LinifyArgs, LinifyGuards, LinifyBody} =
     case elixir_utils:meta_keep(Meta) of
-      {_, _} = MetaFile ->
+      {KeepFile, _} = MetaFile ->
+        Key = {keep, KeepFile, ?key(E, file)},
         {MetaFile,
-         elixir_quote:linify(Line, keep, Args),
-         elixir_quote:linify(Line, keep, Guards),
-         elixir_quote:linify(Line, keep, Body)};
+         elixir_quote:linify(Line, Key, Args),
+         elixir_quote:linify(Line, Key, Guards),
+         elixir_quote:linify(Line, Key, Body)};
       nil ->
         {nil, Args, Guards, Body}
     end,

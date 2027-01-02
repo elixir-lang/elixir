@@ -261,7 +261,7 @@ defmodule Module.Types.Of do
     do: traces
 
   defp new_trace(expr, type, stack, traces),
-    do: [{expr, stack.file, type} | traces]
+    do: [{expr, get_file(get_meta(expr), stack), type} | traces]
 
   @doc """
   Preserves `context` in first argument while

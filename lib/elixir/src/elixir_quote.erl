@@ -73,6 +73,11 @@ disables_unquote(_) -> false.
 
 %% Apply the line from site call on quoted contents.
 %% Receives a Key to look for the default line as argument.
+%%
+%% With {keep, File, CallerFile}, nodes with a keep annotation get
+%% the line from it and the other nodes come from CallerFile. Nodes
+%% whose file is not File, the file the definition is kept in, also
+%% get their file, relative to the current directory, under :file.
 linify(0, _Key, Exprs) ->
   Exprs;
 linify(Line, Key, Exprs) when is_integer(Line) ->
@@ -80,19 +85,26 @@ linify(Line, Key, Exprs) when is_integer(Line) ->
     case Key of
       line ->
         fun(Meta) -> keynew(line, Meta, Line) end;
-      keep ->
+      {keep, File, CallerFile} ->
+        CallerFun = keep_file(File, CallerFile),
         fun(Meta) ->
           case lists:keytake(keep, 1, Meta) of
-            {value, {keep, {_, Int}}, MetaNoFile} ->
-              [{line, Int} | keydelete(line, MetaNoFile)];
+            {value, {keep, {KeepFile, Int}}, MetaNoFile} ->
+              (keep_file(File, KeepFile))([{line, Int} | keydelete(line, MetaNoFile)]);
             _ ->
-              keynew(line, Meta, Line)
+              CallerFun(keynew(line, Meta, Line))
           end
         end
     end,
 
   {Linified, []} = do_linify(Fun, Exprs, nil, false, []),
   Linified.
+
+keep_file(File, File) ->
+  fun(Meta) -> Meta end;
+keep_file(_File, OtherFile) ->
+  Relative = elixir_utils:relative_to_cwd(OtherFile),
+  fun(Meta) -> keynew(file, Meta, Relative) end.
 
 %% Same as linify but also considers the context counter and generated.
 %% Returns the linified expression and the names of the variables
@@ -103,9 +115,15 @@ linify_with_context_counter(ContextMeta, Var, Exprs) when is_list(ContextMeta) -
 
   Generated = keyfind(generated, ContextMeta) == {generated, true},
 
-  Fun = if
-    Line =:= 0 -> fun(Meta) -> Meta end;
-    true -> fun(Meta) -> keynew(line, Meta, Line) end
+  %% Nodes without a line get the line of the call and, when the
+  %% call has one, all nodes get its file.
+  Fun = case keyfind(file, ContextMeta) of
+    _ when Line =:= 0 ->
+      fun(Meta) -> Meta end;
+    {file, File} when is_binary(File) ->
+      fun(Meta) -> keynew(file, keynew(line, Meta, Line), File) end;
+    _ ->
+      fun(Meta) -> keynew(line, Meta, Line) end
   end,
 
   do_linify(Fun, Exprs, Var, Generated, []).
@@ -658,23 +676,24 @@ generated(Meta, #elixir_quote{generated=false}) -> Meta.
 keep(Meta, #elixir_quote{file=nil, line=Line}) ->
   line(Meta, Line);
 keep(Meta, #elixir_quote{file=File, line=true}) ->
-  case lists:keytake(line, 1, Meta) of
+  MetaNoFile = keydelete(file, Meta),
+  case lists:keytake(line, 1, MetaNoFile) of
     {value, {line, Line}, MetaNoLine} ->
       [{keep, {File, Line}} | MetaNoLine];
     false ->
-      [{keep, {File, 0}} | Meta]
+      [{keep, {File, 0}} | MetaNoFile]
   end;
 keep(Meta, #elixir_quote{file=File, line=false}) ->
-  [{keep, {File, 0}} | keydelete(line, Meta)];
+  [{keep, {File, 0}} | keydelete(file, keydelete(line, Meta))];
 keep(Meta, #elixir_quote{file=File, line=Line}) ->
-  [{keep, {File, Line}} | keydelete(line, Meta)].
+  [{keep, {File, Line}} | keydelete(file, keydelete(line, Meta))].
 
 line(Meta, true) ->
   Meta;
 line(Meta, false) ->
-  keydelete(line, Meta);
+  keydelete(file, keydelete(line, Meta));
 line(Meta, Line) ->
-  keystore(line, Meta, Line).
+  keystore(line, keydelete(file, Meta), Line).
 
 reverse_improper([H | T], Acc) -> reverse_improper(T, [H | Acc]);
 reverse_improper([], Acc) -> Acc;
