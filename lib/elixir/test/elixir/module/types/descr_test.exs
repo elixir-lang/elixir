@@ -2453,6 +2453,17 @@ defmodule Module.Types.DescrTest do
       # and therefore any term can be returned from hd.
       assert list_hd(non_empty_list(atom(), term())) == {:ok, term()}
       assert list_hd(non_empty_list(atom(), opt_negation(list(term(), term())))) == {:ok, atom()}
+
+      # Negations do not restrict the head, as a list may have
+      # other elements that escape them, such as [:a, :b]
+      a_or_b = atom([:a, :b])
+      a_list = non_empty_list(atom([:a]))
+      b_list = non_empty_list(atom([:b]))
+
+      assert list_hd(opt_difference(non_empty_list(a_or_b), a_list)) == {:ok, a_or_b}
+
+      assert list_hd(non_empty_list(a_or_b) |> opt_difference(a_list) |> opt_difference(b_list)) ==
+               {:ok, a_or_b}
     end
 
     test "list_of" do
@@ -2481,6 +2492,18 @@ defmodule Module.Types.DescrTest do
         |> opt_difference(non_empty_list(atom(), term()))
 
       assert list_of(list_with_tail) == :badproperlist
+
+      # Negations do not restrict the elements, as a list may have
+      # other elements that escape them, such as [:a, :b]
+      a_or_b = atom([:a, :b])
+      a_list = non_empty_list(atom([:a]))
+      b_list = non_empty_list(atom([:b]))
+
+      assert list_of(opt_difference(non_empty_list(a_or_b), a_list)) == {false, a_or_b}
+      assert list_of(opt_difference(list(a_or_b), a_list)) == {true, a_or_b}
+
+      assert list_of(non_empty_list(a_or_b) |> opt_difference(a_list) |> opt_difference(b_list)) ==
+               {false, a_or_b}
     end
 
     test "list_tl" do
@@ -2510,7 +2533,54 @@ defmodule Module.Types.DescrTest do
       assert list_tl(dynamic(list(integer()))) == {:ok, dynamic(list(integer()))}
 
       assert list_tl(dynamic(list(integer(), atom()))) ==
-               {:ok, dynamic(opt_union(atom(), list(integer(), atom())))}
+               {:ok, dynamic(opt_union(atom(), non_empty_list(integer(), atom())))}
+
+      # Negations restrict the tail: removing the lists of :a from the
+      # lists of atoms keeps [:a] as a tail, as in [:b, :a]
+      a_list = non_empty_list(atom([:a]))
+      assert {:ok, tl} = list_tl(opt_difference(non_empty_list(atom()), a_list))
+      assert equal?(tl, list(atom()))
+
+      assert {:ok, tl} = list_tl(dynamic(opt_difference(non_empty_list(atom()), a_list)))
+      assert equal?(tl, dynamic(list(atom())))
+
+      # The same for improper lists, where [:a | pid()] is the tail of [:b, :a | pid()]
+      assert {:ok, tl} =
+               list_tl(
+                 opt_difference(
+                   non_empty_list(atom(), opt_union(pid(), port())),
+                   non_empty_list(atom([:a]), pid())
+                 )
+               )
+
+      assert equal?(
+               tl,
+               opt_union(
+                 non_empty_list(atom(), opt_union(pid(), port())),
+                 opt_union(pid(), port())
+               )
+             )
+
+      # Lists of :a and :b that are neither all :a nor all :b have at least
+      # two elements, so their tail is never the empty list
+      a_or_b = atom([:a, :b])
+      b_list = non_empty_list(atom([:b]))
+
+      assert {:ok, tl} =
+               list_tl(non_empty_list(a_or_b) |> opt_difference(a_list) |> opt_difference(b_list))
+
+      assert equal?(tl, non_empty_list(a_or_b))
+
+      # Negations on the terminator alone restrict the tail too
+      assert {:ok, tl} =
+               list_tl(
+                 opt_difference(
+                   non_empty_list(atom(), opt_union(empty_list(), pid())),
+                   non_empty_list(term())
+                 )
+               )
+
+      assert equal?(tl, opt_union(non_empty_list(atom(), pid()), pid()))
     end
 
     test "tuple_fetch" do
