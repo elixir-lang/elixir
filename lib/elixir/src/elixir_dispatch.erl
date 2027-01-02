@@ -118,7 +118,7 @@ dispatch_import(Meta, Name, Args, S, E, Callback) ->
   case expand_import(Meta, Name, Arity, E, [], AllowLocals, true) of
     {macro, Receiver, Expander} ->
       check_deprecated(macro, Meta, Receiver, Name, Arity, E),
-      Caller = {?line(Meta), S, E},
+      Caller = {Meta, S, E},
       expand_quoted(Meta, Receiver, Name, Arity, Expander(stop_generated(Args), Caller), S, E);
     {function, Receiver, NewName} ->
       case elixir_rewrite:inline(Receiver, NewName, Arity) of
@@ -157,7 +157,7 @@ dispatch_require(Meta, Receiver, Name, Args, S, E, Callback) when is_atom(Receiv
       case expand_require(Meta, Receiver, Name, Arity, E, true) of
         {macro, Receiver, Expander} ->
           check_deprecated(macro, Meta, Receiver, Name, Arity, E),
-          Caller = {?line(Meta), S, E},
+          Caller = {Meta, S, E},
           expand_quoted(Meta, Receiver, Name, Arity, Expander(stop_generated(Args), Caller), S, E);
         error ->
           check_deprecated(function, Meta, Receiver, Name, Arity, E),

@@ -8,7 +8,7 @@ defmodule Module.Types.Expr do
   alias Module.Types.{Apply, Of, Pattern}
   import Module.Types.{Helpers, Descr}
 
-  14 = length(Macro.Env.__info__(:struct))
+  15 = length(Macro.Env.__info__(:struct))
 
   aliases = list(tuple([atom(), atom()]))
   macro_aliases = list(tuple([atom(), tuple([term(), atom()])]))
@@ -20,6 +20,7 @@ defmodule Module.Types.Expr do
   @caller closed_map(
             __struct__: {atom([Macro.Env]), false},
             aliases: {aliases, false},
+            call_meta: {list(tuple([atom(), term()])), false},
             context: {atom([:match, :guard, nil]), false},
             context_modules: {list_of_modules, false},
             file: {binary(), false},

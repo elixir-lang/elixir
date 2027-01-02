@@ -310,6 +310,46 @@ defmodule Kernel.ExpansionTest do
     end
   end
 
+  describe "Kernel call positions" do
+    defp expand_source(source) do
+      source
+      |> Code.string_to_quoted!(columns: true)
+      |> expand()
+    end
+
+    test "if, unless, &&, ||, and, or give their case the call's column" do
+      assert {:case, meta, _} = expand_source("if x do\n  y()\nelse\n  :none\nend")
+      assert meta[:column] == 1
+
+      assert {:case, meta, _} = expand_source("  unless x, do: :yes")
+      assert meta[:column] == 3
+
+      assert {:case, meta, _} = expand_source("x && :yes")
+      assert meta[:column] == 3
+
+      assert {:case, meta, _} = expand_source("x || :no")
+      assert meta[:column] == 3
+
+      assert {:case, meta, _} = expand_source("x and :yes")
+      assert meta[:column] == 3
+
+      assert {:case, meta, _} = expand_source("x or :no")
+      assert meta[:column] == 3
+    end
+
+    test "quoted calls have no column" do
+      assert {:case, meta, _} = expand(quote(do: if(x, do: :yes, else: :no)))
+      refute Keyword.has_key?(meta, :column)
+    end
+
+    test "Macro.expand_once/2 gives the case neither the call's line nor its column" do
+      quoted = Code.string_to_quoted!("\nx && :yes", columns: true)
+      assert {:case, meta, _} = Macro.expand_once(quoted, __ENV__)
+      refute Keyword.has_key?(meta, :line)
+      refute Keyword.has_key?(meta, :column)
+    end
+  end
+
   describe "environment macros" do
     test "__MODULE__" do
       assert expand(quote(do: __MODULE__)) == __MODULE__
@@ -3290,7 +3330,8 @@ defmodule Kernel.ExpansionTest do
         :elixir_expand.expand(expr, :elixir_env.env_to_ex(env), env)
       end)
 
-    env = :elixir_env.to_caller({env.line, scope, env})
+    caller = :elixir_env.to_caller({[line: env.line], scope, env})
+    env = %{caller | call_meta: env.call_meta}
     {clean_meta(expr, to_clean), env}
   end
 end
